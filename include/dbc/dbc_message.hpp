@@ -1,16 +1,13 @@
 #pragma once
 
 #include <cstdio>
-#include <mcp_can.h>
 
 #include <algorithm>
 #include <functional>
 #include <vector>
 
 #include "dbc_signal.hpp"
-#include "../can.hpp"
 #include "../counter.hpp"
-#include "../logger.hpp"
 
 class DBCMessage {
 public:
@@ -18,9 +15,9 @@ public:
 
     uint32_t id;
     uint8_t dlc;
-    
+
     std::array<uint8_t, 8> default_payload{};
-    std::vector<DBCSignal> signals;
+    std::vector<DBCSignal*> signals;
 
     std::function<uint8_t(const uint8_t*, size_t, uint8_t)> crc_func = nullptr;
     uint8_t final_xor = 0;
@@ -39,19 +36,19 @@ public:
         dlc(dlc),
         counter(counter) {}
 
-    std::array<uint8_t, 8> getBytes() {
+    std::array<uint8_t, 8> getBytes() const {
         auto bytes = this->default_payload;
 
         for (const auto& signal : this->signals) {
-            if (signal.bit_length == 0 || signal.bit_length > 64) {
+            if (signal->bit_length == 0 || signal->bit_length > 64) {
                 continue;
             }
 
-            const double raw_double = (signal.value - signal.offset) / signal.factor;
+            const double raw_double = (signal->value - signal->offset) / signal->factor;
             const uint64_t raw = static_cast<uint64_t>(raw_double);
 
-            for (uint16_t i = 0; i < signal.bit_length; ++i) {
-                const uint16_t bit_position = signal.start_bit + i;
+            for (uint16_t i = 0; i < signal->bit_length; ++i) {
+                const uint16_t bit_position = signal->start_bit + i;
                 const uint16_t byte_idx = bit_position / 8;
                 const uint8_t bit_idx = bit_position % 8;
 
@@ -89,11 +86,11 @@ public:
                 }
             }
         }
-        
+
         return bytes;
     }
 
-    void sendMessage() {
+    uint8_t encode(std::array<uint8_t, 8>& out) const {
         auto bytes = this->getBytes();
         uint8_t len = this->dlc;
 
@@ -104,15 +101,7 @@ public:
             len++;
         }
 
-        // Log message
-        std::string message_str;
-        for (size_t i = 0; i < len; i++) {
-            char buf[3];
-            std::sprintf(buf, "%02x ", bytes[i]);
-            message_str += buf;
-        }
-        Logger::print(DEBUG, "DBC_MESSAGE", "Data sent to ID %x - %s", this->id, message_str.c_str());
-
-        CAN.sendMsgBuf(this->id, 0, len, bytes.data());
+        out = bytes;
+        return len;
     }
 };

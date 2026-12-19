@@ -26,12 +26,14 @@ A web dashboard served by the ESP32, plus a REST and WebSocket API, lets you cha
 
 | Capability | Description | Implementation |
 | --- | --- | --- |
-| CAN traffic scanner | Receives every frame on the bus, with no acceptance filters. Keeps the last 100 and streams them to the browser and the REST API. | `CANManager` (`include/can.hpp`) |
+| CAN traffic scanner | Receives every frame on each bus, with no acceptance filters. Keeps the last 250 per bus and streams them to the browser and the REST API. | `CANManager` (`include/can.hpp`) |
 | DBC-based ECU simulator | Sends 21 BMW F30 messages on three timers (20, 100 and 500 ms), with DBC-style signals, rolling counters and SAE J1850 CRC-8 checksums. | `Scheduler`, `Timer`, `DBCMessage`, `DBCSignal` |
-| Web dashboard | Single-page app stored in flash. Controls every signal over a WebSocket and falls back to HTTP if the WebSocket drops. | `include/http/html.hpp` |
-| REST and WebSocket API | Reads received frames and the scheduler, and sets any signal by name. | `src/http/api.cpp` |
+| Multiple CAN buses | One `CANInterface` per physical bus (e.g. an MCP2515); schedulers, input devices and the OBD2 client bind to a bus of their choice. One bus in the default configuration; more can be registered in `src/main.cpp`. | `CANInterface`, `Mcp2515Interface` (`include/can_interface.hpp`) |
+| Web dashboard | Four pages (tools, cluster, CAN monitor, OBD2) generated into flash from `web/*.html`. They control every signal over a WebSocket and fall back to HTTP if the WebSocket drops. | `web/*.html`, `include/http/generated/` |
+| REST and WebSocket API | Reads received frames (per bus) and the scheduler, sets any signal by name, and reports OBD2 trouble codes. | `src/http/api.cpp` |
+| OBD-II diagnostics | Polls stored, pending and permanent trouble codes on `0x7DF` with ISO-TP reassembly. | `Obd2Client` (`include/obd2.hpp`) |
 | Networking | Joins your Wi-Fi as `http://f30.local/` (mDNS). If that fails, it opens its own access point. | `src/main.cpp` |
-| Boots without CAN | The web UI comes up even if the MCP2515 does not respond. CAN init is retried every 5 s. | `src/main.cpp` |
+| Boots without CAN | The web UI comes up even if an MCP2515 does not respond. CAN init is retried every 5 s per bus. | `src/main.cpp` |
 
 On the F30 cluster, the dashboard controls:
 
@@ -64,31 +66,36 @@ The wiring diagram, pinouts and power-up steps are in [Setup and usage](setup.md
 
 ```text
 esp32-automotive-can/
-├── platformio.ini              # Board, build flags, library dependencies
+├── platformio.ini              # Board, build flags, libraries, page generator hook
 ├── mkdocs.yml                  # This documentation site
+├── web/                        # HTML sources of the four dashboard pages
+├── scripts/gen_pages.py        # Converts web/*.html into C++ headers before each build
 ├── docs/                       # Documentation sources and images
 ├── include/
-│   ├── can.hpp                 # CANFrame, CANManager (RX history), SPI_CS_PIN
+│   ├── can_interface.hpp       # CANFrame, abstract CANInterface, Mcp2515Interface
+│   ├── can.hpp                 # CANManager (250-frame RX history)
 │   ├── counter.hpp             # Counter (rolling counters)
 │   ├── crc/crc.hpp             # getCrc8(): SAE J1850 CRC-8
 │   ├── dbc/dbc_message.hpp     # DBCMessage: bit packing, counter, CRC, send
 │   ├── dbc/dbc_signal.hpp      # DBCSignal
 │   ├── timer.hpp               # Timer: periodic group of messages
-│   ├── scheduler.hpp           # Scheduler: set of timers, signal lookup
-│   ├── devices.hpp             # Device profile factory prototypes
+│   ├── scheduler.hpp           # Scheduler: owns timers/messages/signals, builder API
+│   ├── devices.hpp             # Device profile builder prototypes
 │   ├── http/api.hpp            # init_api(), update_api()
-│   ├── http/html.hpp           # Web dashboard (PROGMEM string)
+│   ├── http/generated/         # html_*.hpp, generated from web/*.html (do not edit)
 │   ├── logger.hpp              # Logger
-│   ├── obd2.hpp                # OBD-II PID constants
-│   └── secrets.example.hpp     # Template for Wi-Fi credentials and CS pin
+│   ├── obd2.hpp                # Obd2Client (ISO-TP poller, trouble codes)
+│   └── secrets.example.hpp     # Template for Wi-Fi credentials
 └── src/
-    ├── main.cpp                # setup()/loop(): Wi-Fi, mDNS, CAN init, API, scheduler
+    ├── main.cpp                # setup()/loop(): Wi-Fi, mDNS, per-bus CAN init, API, scheduler
     ├── scheduler.cpp
     ├── timer.cpp
+    ├── obd2.cpp                # OBD2 poller implementation
     ├── http/api.cpp            # REST endpoints and WebSocket protocol
     └── devices/
-        ├── f30_cluster.cpp     # BMW F30 cluster profile
-        └── a4b7_radio.cpp      # Audi A4 B7 radio profile (stub)
+        ├── input/yaris_gr2.cpp     # Yaris GR2 display input device (SSD1306)
+        ├── mappings/               # Shared CAN ID / signal mappings between devices
+        └── output/f30_cluster.cpp  # BMW F30 cluster profile
 ```
 
 ## Authors

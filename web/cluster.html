@@ -1,9 +1,4 @@
-#pragma once
-
-#include <Arduino.h>
-
-// Single-page dashboard, fully self-contained so it works offline (http://f30.local or the fallback AP at 192.168.4.1).
-const char html[] PROGMEM = R"rawliteral(<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -60,9 +55,9 @@ button { -webkit-user-select: none; user-select: none; }
 /* Layout */
 .grid { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; grid-template-columns: repeat(12, minmax(0, 1fr)); }
 .c-speed, .c-rpm { grid-column: span 6; }
-.c-ign, .c-mode, .c-gear, .c-bl, .c-alerts, .c-handbrake, .c-wheel, .c-fuel, .c-oil { grid-column: span 4; }
+.c-ign, .c-mode, .c-gear, .c-ind, .c-alerts, .c-handbrake, .c-wheel, .c-fuel, .c-oil { grid-column: span 4; }
+.c-bl { grid-column: span 5; }
 .c-lights { grid-column: span 7; }
-.c-ind { grid-column: span 5; }
 .c-tel { grid-column: 1 / -1; }
 .card { min-width: 0; padding: 14px 16px 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; margin-bottom: 12px; }
@@ -79,7 +74,7 @@ button { -webkit-user-select: none; user-select: none; }
 .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
 .btn[aria-pressed=true] { border-color: var(--amber); color: var(--amber); }
 .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); overflow: hidden; }
-.seg button { height: 46px; padding: 0 6px; border: 0; border-left: 1px solid var(--border-strong); background: transparent; color: var(--text-2); font-size: 13.5px; font-weight: 600; cursor: pointer; }
+.seg button { height: 46px; padding: 0 4px; border: 0; border-left: 1px solid var(--border-strong); background: transparent; color: var(--text-2); font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
 .seg button:first-child { border-left: 0; }
 .seg button:hover { background: var(--control); color: var(--text); }
 .seg button[aria-checked=true] { background: var(--on-bg); color: var(--on-fg); }
@@ -160,14 +155,6 @@ body[data-ign=off] .ign-flag { display: inline; }
 .alert-toggle[aria-checked=true] .st { color: var(--amber); }
 .alert-toggle:disabled { opacity: .45; cursor: not-allowed; }
 
-/* Telemetry drawer */
-.c-tel { padding: 0; }
-.drawer-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; width: 100%; padding: 14px 16px; border: 0; background: transparent; text-align: left; cursor: pointer; }
-.drawer-title { font-size: 13px; font-weight: 600; }
-.drawer-sum { margin-left: auto; font: 11.5px var(--mono); color: var(--text-3); }
-.chev { width: 14px; height: 14px; color: var(--text-3); transition: transform .2s; }
-.drawer-toggle[aria-expanded=true] .chev { transform: rotate(90deg); }
-.tel-body { padding: 0 16px 16px; border-top: 1px solid var(--border); }
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin: 14px 0; border: 1px solid var(--border); border-radius: 6px; background: var(--border); overflow: hidden; }
 .stats div { min-width: 0; padding: 10px 12px; background: var(--field); }
 .stats dt { font-size: 11.5px; color: var(--text-3); }
@@ -208,12 +195,18 @@ td.chg { animation: chg 1.2s ease-out; }
   .drawer-sum { width: 100%; margin-left: 24px; }
   .tel-body { padding: 0 12px 12px; }
 }
+/* Tool navigation */
+.toolnav { display: flex; flex-wrap: wrap; gap: 8px; max-width: 1280px; margin: 0 auto; padding: 12px 16px 0; }
+.toolnav a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); color: var(--text-2); font-size: 12.5px; text-decoration: none; }
+.toolnav a.active { color: var(--text); border-color: var(--amber); }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
 </style>
 </head>
 <body data-ign="">
+<nav class="toolnav" aria-label="Tools"><a href="/">Tools</a><a href="/cluster" class="active">F30 Cluster</a><a href="/obd2">OBD2</a><a href="/monitor">CAN Monitor</a></nav>
 <header class="bar">
   <div class="bar-inner">
     <div class="title">
@@ -360,37 +353,6 @@ td.chg { animation: chg 1.2s ease-out; }
     <div class="info" id="wheelButtonInfo">--</div>
   </section>
 
-  <section class="card c-tel">
-    <button class="drawer-toggle" id="telToggle" type="button" aria-expanded="false" aria-controls="telBody">
-      <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5l4.5 4.5L6 12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
-      <span class="drawer-title">Telemetry &amp; CAN monitor</span>
-      <span class="drawer-sum" id="telSum">--</span>
-    </button>
-    <div class="tel-body" id="telBody" hidden>
-      <dl class="stats">
-        <div><dt>Link</dt><dd id="stLink">--</dd></div>
-        <div><dt>Frames received</dt><dd id="stRx">--</dd></div>
-        <div><dt>Frames sent</dt><dd id="stTx">--</dd></div>
-        <div><dt>Clients</dt><dd id="stClients">--</dd></div>
-      </dl>
-      <div class="mon">
-        <div>
-          <div class="mon-head"><h3>Transmitted</h3><span class="meta" id="txCount">--</span></div>
-          <p class="note" id="txNote" hidden>CAN is offline. Payloads stay up to date, but nothing is sent until the MCP2515 responds.</p>
-          <div class="table-wrap">
-            <table><thead><tr><th>ID</th><th>Message</th><th>Period</th><th>Payload</th></tr></thead><tbody id="txBody"></tbody></table>
-          </div>
-        </div>
-        <div>
-          <div class="mon-head"><h3>Received</h3><span class="meta" id="rxCount">--</span><button class="btn btn-sm" id="pause" type="button" aria-pressed="false">Pause</button></div>
-          <div class="table-wrap">
-            <table><thead><tr><th>#</th><th>ID</th><th>Name</th><th>DLC</th><th>Data</th></tr></thead><tbody id="rxBody"></tbody></table>
-            <div class="empty" id="rxEmpty" hidden></div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
 </main>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 
@@ -491,13 +453,7 @@ const LAMPS = [
 ];
 const LABELS = { [SPEED]: 'Speed', [RPM]: 'RPM', [CALCULATED_GEAR]: 'Calculated gear', [IGNITION]: 'Ignition', [DRIVE]: 'Drive mode', [BACKLIGHT]: 'Illumination', [BLINK_L]: 'Turn indicators', [BLINK_R]: 'Turn indicators', [ALERT_TYPE]: 'Alert type', [ALERT_VALUE]: 'Alert state', [HANDBRAKE]: 'Parking brake', [WHEEL_BUTTONS]: 'Steering wheel buttons', [FUEL_1]: 'Fuel level', [FUEL_2]: 'Fuel level', [OIL_TEMP]: 'Engine oil temperature', [ENGINE_TEMP]: 'Engine temperature' };
 LAMPS.forEach(l => { LABELS[l.sig] = l.label; });
-// From docs/F30-can-ids.md
-const KNOWN_IDS = {
-  0x0D7: 'Alive counter', 0x0F3: 'RPM', 0x12F: 'Ignition', 0x19B: 'Airbag', 0x1A1: 'Speed', 0x1F6: 'Blinkers',
-  0x202: 'Backlight', 0x21A: 'Lights', 0x289: 'Cruise control', 0x297: 'Seatbelt', 0x2A7: 'Power steering',
-  0x2C4: 'Engine temp', 0x33B: 'ACC', 0x349: 'Fuel', 0x369: 'TPMS', 0x36E: 'ABS', 0x36F: 'Parking brake',
-  0x3A7: 'Drive mode', 0x3F9: 'Oil', 0x3FD: 'Gear', 0x5C0: 'Alerts',
-};
+
 
 const WS_SEND_INTERVAL = 40;
 const HTTP_SEND_INTERVAL = 120;
@@ -522,14 +478,11 @@ const state = {
   schedule: [],
   tx: [],          // live payloads from the status message
   reported: {},    // signal values from the same status message
-  frames: [],
   can: null,
   heap: null,
   uptime: null,
   clients: null,
   net: null,
-  paused: false,
-  telOpen: false,
 };
 const views = {};
 const holdUntil = {};
@@ -745,11 +698,10 @@ function stopPolling() {
 }
 async function poll() {
   try {
-    const [sched, read] = await Promise.all([getJSON('/api/scheduler'), getJSON('/api/read')]);
+    const sched = await getJSON('/api/scheduler');
     if (wsOpen()) return;
     lastHttpOk = Date.now();
     loadScheduler(sched);
-    receiveFrames(read.frames || []);
   } catch (e) {}
   renderStatus();
 }
@@ -762,11 +714,8 @@ function handleMessage(msg) {
     setAvailable(new Set(Object.keys(signals)));
     for (const name in signals) applySignal(name, signals[name], true);
     renderStatus();
-    renderTx();
   } else if (msg.type === 'set') {
     for (const name in msg.values || {}) applySignal(name, msg.values[name], true);
-  } else if (msg.type === 'frames') {
-    receiveFrames(msg.frames || []);
   }
 }
 
@@ -799,15 +748,6 @@ function renderStatus() {
   $('#canBadge').dataset.s = can.s;
   $('#canText').textContent = can.text;
 
-  const heap = state.heap != null ? Math.round(state.heap / 1024) + ' kB' : '--';
-  $('#telSum').textContent = state.can === null ? 'no live data'
-    : `${state.can ? 'CAN ok' : 'no CAN'} · IP: ${state.net ? state.net.ip : '--'} · free heap: ${heap} · uptime: ${fmtUptime(state.uptime)}`;
-  $('#stLink').textContent = link.s === 'ok' ? 'WebSocket' : link.s === 'bad' ? `Offline, ${link.detail}` : link.text;
-  // Scheduled rate; Timer::run fires once more than `interval` ms have passed, hence the +1
-  const perSec = state.schedule.reduce((n, t) => n + (t.messages || []).length * 1000 / (t.interval + 1), 0);
-  $('#stTx').textContent = state.can ? `≈ ${Math.round(perSec)} /s` : state.can === false ? '0 /s' : '--';
-  $('#stClients').textContent = state.clients != null ? state.clients : '--';
-  $('#txNote').hidden = state.can !== false;
 }
 
 //
@@ -829,7 +769,6 @@ function loadScheduler(data) {
   setAvailable(available);
   renderTags();
   for (const timer of timers) for (const msg of timer.messages || []) for (const sig of msg.signals || []) applySignal(sig.name, sig.value, true);
-  renderTx();
 }
 
 function setAvailable(set) {
@@ -1315,98 +1254,6 @@ views[BLINK_R] = renderIndicators;
 if (!reduceMotion) setInterval(() => document.body.classList.toggle('blink-off'), BLINK_MS);
 
 //
-// Telemetry & CAN monitor
-//
-function idText(raw) {
-  const ext = (raw & 0x80000000) !== 0;
-  const id = raw & 0x1FFFFFFF;
-  return { text: hex(id, ext ? 8 : 3) + (ext ? ' x' : ''), name: ext ? '' : (KNOWN_IDS[id] || '') };
-}
-
-// Rows are rebuilt only when the schedule changes. Payload cells are updated in place and flash when
-// one of the message's signals changed, so the rolling counter alone does not trigger the highlight.
-const txRows = new Map(); // message id -> { cell, signals, text, values }
-let txLayout = '';
-
-function flash(el) {
-  el.classList.remove('chg');
-  void el.offsetWidth; // restart the animation
-  el.classList.add('chg');
-}
-
-function renderTx() {
-  if (!state.telOpen) return;
-  const layout = JSON.stringify(state.schedule.map(t => [t.interval, (t.messages || []).map(m => m.id)]));
-  if (layout !== txLayout) {
-    txLayout = layout;
-    txRows.clear();
-    const body = $('#txBody');
-    body.innerHTML = '';
-    for (const timer of state.schedule) {
-      for (const msg of timer.messages || []) {
-        const tr = document.createElement('tr');
-        tr.innerHTML = `<td class="id">${hex(msg.id, 3)}</td><td class="name">${esc(msg.name)}</td><td class="dim">${timer.interval} ms</td><td></td>`;
-        txRows.set(msg.id, { cell: tr.lastElementChild, signals: (msg.signals || []).map(s => s.name), text: null, values: null });
-        body.append(tr);
-      }
-    }
-    if (!txRows.size) body.innerHTML = '<tr><td colspan="4" class="dim">Scheduler not loaded yet</td></tr>';
-    $('#txCount').textContent = `${txRows.size} message${txRows.size === 1 ? '' : 's'}`;
-  }
-
-  const live = new Map((state.tx || []).map(t => [t.id, t]));
-  for (const [id, row] of txRows) {
-    const tx = live.get(id);
-    const text = tx ? bytes(tx.data) : '';
-    if (text === row.text) continue;
-    row.cell.innerHTML = tx ? (tx.crc ? '<span class="flag" title="sendMessage() prepends a CRC-8 byte">CRC +</span>' : '') + text : '<span class="flag">needs WebSocket</span>';
-    const values = row.signals.map(n => state.reported[n]).join();
-    if (tx && row.text && values !== row.values) flash(row.cell);
-    row.text = text;
-    row.values = values;
-  }
-}
-
-function receiveFrames(frames) {
-  state.frames = frames;
-  $('#stRx').textContent = `${frames.length} buffered`;
-  if (!state.paused) renderRx();
-}
-
-function renderRx() {
-  if (!state.telOpen) return;
-  const frames = state.frames;
-  let rows = '';
-  for (let i = frames.length - 1; i >= 0; i--) {
-    const f = frames[i];
-    const id = idText(f.id);
-    rows += `<tr><td class="dim">${frames.length - i}</td><td class="id">${id.text}</td><td class="name">${esc(id.name || '—')}</td><td>${f.dlc}</td><td>${bytes(f.data)}</td></tr>`;
-  }
-  $('#rxBody').innerHTML = rows;
-  $('#rxCount').textContent = `${frames.length} buffered`;
-  const empty = $('#rxEmpty');
-  empty.hidden = frames.length > 0;
-  empty.textContent = state.can === false
-    ? 'CAN offline. The ESP32 retries the MCP2515 every 5 s.'
-    : 'No frames yet. The MCP2515 does not receive its own transmissions; frames appear when the cluster talks on the bus.';
-}
-
-function setTelemetry(open) {
-  state.telOpen = open;
-  $('#telToggle').setAttribute('aria-expanded', String(open));
-  $('#telBody').hidden = !open;
-  try { localStorage.setItem('f30.telemetry', open ? '1' : '0'); } catch (e) {}
-  if (open) { renderStatus(); renderTx(); renderRx(); }
-}
-$('#telToggle').onclick = () => setTelemetry(!state.telOpen);
-$('#pause').onclick = e => {
-  state.paused = !state.paused;
-  e.currentTarget.setAttribute('aria-pressed', String(state.paused));
-  e.currentTarget.textContent = state.paused ? 'Resume' : 'Pause';
-  if (!state.paused) renderRx();
-};
-
-//
 // Boot
 //
 function loadScheduleOnce() {
@@ -1420,9 +1267,6 @@ setFill(blInput);
 setFill(fuelInput);
 setFill(oilTempInput);
 renderIndicators();
-let telOpen = false;
-try { telOpen = localStorage.getItem('f30.telemetry') === '1'; } catch (e) {}
-setTelemetry(telOpen);
 renderStatus();
 loadScheduleOnce();
 connect();
@@ -1441,4 +1285,3 @@ document.addEventListener('visibilitychange', () => {
 </script>
 </body>
 </html>
-)rawliteral";

@@ -2,22 +2,15 @@
 
 #include <Arduino.h>
 
-int Timer::run() {
-    uint64_t now = millis();
-    if (now > this->last_timestamp + this->interval) {
-        // TODO maybe name timer
-        Logger::print(DEBUG, "Timer", "Running timer with interval %llu", this->interval);
+bool Timer::due() const {
+    return static_cast<uint32_t>(millis()) - this->last_timestamp
+           >= static_cast<uint32_t>(this->interval);
+}
 
-        for (const auto& message : this->messages) {
-            message->sendMessage();
-        }
-
-        for (const auto& counter : this->counters) {
-            counter->increment();
-        }
-
-        this->last_timestamp = now;
-        return 0;
+void Timer::advance() {
+    for (const auto& counter : this->counters) {
+        counter->increment();
     }
-    return 1;
+
+    this->last_timestamp = static_cast<uint32_t>(millis());
 }

@@ -1,29 +1,32 @@
 #include <Arduino.h>
 #include <ESPAsyncWebServer.h>
 #include <ESPmDNS.h>
-#include <mcp_can.h>
 #include <WiFi.h>
 
-#include <cmath>
+#include <vector>
 
 #include "can.hpp"
-#include "crc/crc.hpp"
+#include "can_interface.hpp"
 #include "devices.hpp"
-#include "dbc/dbc_message.hpp"
-#include "dbc/dbc_signal.hpp"
 #include "http/api.hpp"
 #include "logger.hpp"
-#include "secrets.hpp"
-#include "timer.hpp"
+#include "obd2.hpp"
 #include "scheduler.hpp"
-
-MCP_CAN CAN(SPI_CS_PIN);
+#include "secrets.hpp"
 
 AsyncWebServer server(80);
 AsyncWebSocket ws("/ws");
 
-CANManager can_manager;
-Scheduler current_scheduler;
+// One MCP2515 bus for reading frames (exposed via the HTTP/WebSocket API).
+// A missing MCP2515 is not fatal: init is retried every CAN_RETRY_INTERVAL_MS.
+static constexpr uint8_t CAN_CS_PIN = 3;
+static Mcp2515Interface main_interface(CAN_CS_PIN, MCP_ANY, CAN_500KBPS, MCP_8MHZ);
+
+static CANManager main_manager(main_interface, "main");
+
+Scheduler current_scheduler(&main_interface);
+// Declared extern in obd2.hpp so the HTTP layer can read it
+Obd2Client obd2_client(&main_interface);
 
 // If the network from secrets.hpp can't be joined, the ESP32 opens its own access point instead.
 static constexpr unsigned long WIFI_CONNECT_TIMEOUT_MS = 8000;
@@ -31,20 +34,19 @@ static constexpr const char *MDNS_HOSTNAME = "f30";
 static constexpr const char *FALLBACK_AP_SSID = "BMW_F30_Cluster";
 static constexpr const char *FALLBACK_AP_PASS = "12345678";
 
-// CAN init must not block boot: without the MCP2515 attached WiFi and the web UI still have to come up.
+// CAN init must not block boot: without a responding MCP2515 WiFi and the web UI still have to come up.
 static constexpr int CAN_INIT_ATTEMPTS = 3;
 static constexpr unsigned long CAN_RETRY_INTERVAL_MS = 5000;
-static bool can_ready = false;
-static unsigned long can_last_attempt = 0;
 
-static bool init_can() {
-    // IMPORTANT! Some older vehicles use 250kbps.
-    if (CAN.begin(MCP_ANY, CAN_500KBPS, MCP_8MHZ) != CAN_OK) {
-        return false;
-    }
-    CAN.setMode(MCP_NORMAL);
-    return true;
-}
+struct Bus {
+    CANInterface* interface;
+    CANManager* manager;
+    unsigned long last_init_attempt = 0;
+};
+
+static Bus buses[] = {
+    { &main_interface, &main_manager },
+};
 
 void setup() {
     Serial.begin(9600);
@@ -81,45 +83,60 @@ void setup() {
     //
     // CAN Setup
     //
-    pinMode(SPI_CS_PIN, OUTPUT);
 
-    for (int attempt = 0; attempt < CAN_INIT_ATTEMPTS && !can_ready; ++attempt) {
-        can_ready = init_can();
-        if (!can_ready) {
-            delay(500);
+    for (Bus& bus : buses) {
+        bool ready = false;
+        for (int attempt = 0; attempt < CAN_INIT_ATTEMPTS && !ready; ++attempt) {
+            ready = bus.interface->init();
+            if (!ready) {
+                delay(500);
+            }
         }
-    }
-    can_last_attempt = millis();
+        bus.last_init_attempt = millis();
 
-    if (can_ready) {
-        Logger::print(INFO, "CAN", "Initialized CAN");
-    } else {
-        Logger::print(ERROR, "CAN", "MCP2515 not responding, continuing without CAN (retrying every %lu ms)", CAN_RETRY_INTERVAL_MS);
+        if (ready) {
+            Logger::print(INFO, "CAN", "Initialized CAN bus '%s'", bus.manager->name());
+        } else {
+            Logger::print(ERROR, "CAN", "MCP2515 for bus '%s' not responding, continuing without it (retrying every %lu ms)", bus.manager->name(), CAN_RETRY_INTERVAL_MS);
+        }
     }
 
     //
     // HTTP Setup
     //
-    init_api(server, ws);
-    
+    init_api(server, ws, { &main_manager });
+
+    //
+    // OBD2 Setup: frames are forwarded to the client, which filters by CAN-ID range
+    // Input devices: every received frame is forwarded to the Yaris GR display
+    //
+    main_manager.set_callback([](const CANFrame& frame) {
+        obd2_client.on_frame(frame);
+        yaris_gr2_on_frame(frame);
+    });
+
     //
     // Initialize device scheduler
     //
-    current_scheduler = init_scheduler_f30_cluster();
+    init_scheduler_f30_cluster(current_scheduler);
+    yaris_gr2_init_display();
 }
 
 void loop() {
-    // Without a responding MCP2515 the SPI reads are garbage (DLC up to 15), so skip all CAN traffic until init succeeds.
-    if (can_ready) {
-        can_manager.readFrame();
-        current_scheduler.step();
-    } else if (millis() - can_last_attempt >= CAN_RETRY_INTERVAL_MS) {
-        can_last_attempt = millis();
-        can_ready = init_can();
-        if (can_ready) {
-            Logger::print(INFO, "CAN", "Initialized CAN");
+    for (Bus& bus : buses) {
+        // Without a responding MCP2515 the SPI reads are garbage (DLC up to 15), so skip all CAN traffic until init succeeds.
+        if (bus.interface->ready()) {
+            bus.manager->readFrame();
+        } else if (millis() - bus.last_init_attempt >= CAN_RETRY_INTERVAL_MS) {
+            bus.last_init_attempt = millis();
+            if (bus.interface->init()) {
+                Logger::print(INFO, "CAN", "Initialized CAN bus '%s'", bus.manager->name());
+            }
         }
     }
 
-    update_api(can_ready);
+    //current_scheduler.step();
+    obd2_client.update();
+
+    update_api();
 }

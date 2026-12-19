@@ -16,7 +16,7 @@ Clients only ever change signal values. The scheduler keeps re-encoding and re-s
 | CAN driver | `coryjfowler/mcp_can` |
 | Web server | `esp32async/ESPAsyncWebServer` + `esp32async/AsyncTCP` (regex routes enabled with `-DASYNCWEBSERVER_REGEX`) |
 | JSON | `bblanchon/ArduinoJson` v7 |
-| Front end | Plain HTML, CSS and JavaScript embedded in flash (`PROGMEM`), with no CDN or external assets |
+| Front end | Plain HTML, CSS and JavaScript in `web/*.html`, converted to `PROGMEM` string headers at build time, with no CDN or external assets |
 | Documentation | MkDocs with the Material theme |
 
 ## System block diagram
@@ -24,7 +24,7 @@ Clients only ever change signal values. The scheduler keeps re-encoding and re-s
 ```mermaid
 flowchart TB
     subgraph CLIENT["Web client"]
-        UI["Dashboard SPA in the browser<br/>(served from html.hpp)"]
+        UI["Browser pages<br/>(four HTML documents from<br/>include/http/generated/)"]
     end
 
     subgraph FW["XIAO ESP32-S3 firmware"]
@@ -33,8 +33,10 @@ flowchart TB
         SCH["Scheduler<br/>3 Timers · 3 Counters"]
         DBC["DBCMessage / DBCSignal<br/>bit packing + rolling counter"]
         CRC["getCrc8()<br/>SAE J1850 CRC-8, per-ID final XOR"]
-        DRV["mcp_can driver"]
-        RXM["CANManager<br/>RX history, 100 frames"]
+        DRV["Mcp2515Interface<br/>one per bus (CAN_CS_PIN in main.cpp)"]
+        RXM["CANManager<br/>RX history, 250 frames per bus"]
+        OBD["Obd2Client<br/>ISO-TP, modes 03/07/0A"]
+        IF["CANInterface (abstract)"]
     end
 
     subgraph HW["Hardware"]
@@ -46,12 +48,15 @@ flowchart TB
     UI <-->|"HTTP + WebSocket, JSON"| WEB
     WEB <--> API
     API -->|"updateSignalValue()"| SCH
-    SCH -->|"Timer::run()"| DBC
+    API -.->|"set_bus()"| OBD
+    SCH -->|"due()/advance()"| DBC
     DBC --> CRC
-    CRC -->|"sendMsgBuf()"| DRV
+    CRC -->|"write_frame()"| IF
+    IF <--> DRV
     DRV <-->|"SPI"| MCP
     MCP <-->|"CAN_H / CAN_L, 500 kbit/s"| KOMBI
-    DRV -->|"readMsgBuf()"| RXM
+    DRV -->|"read_frame()"| RXM
+    RXM -->|"on_frame()"| OBD
     RXM -->|"snapshot every 250 ms"| API
     PWR -->|"12 V"| KOMBI
     PWR -->|"5 V"| MCP
@@ -65,17 +70,17 @@ The buck converter also powers the XIAO with 5 V (see [Power](setup.md#power)).
 
 1. A WebSocket `set` message or a `PATCH /api/signals/{name}` request (see the [API reference](api.md#websocket-protocol)) reaches its handler in `src/http/api.cpp`, which runs on the AsyncTCP task. The handler calls `Scheduler::updateSignalValue(name, value)` for every entry and immediately broadcasts a new `state` message.
 2. `updateSignalValue()` goes through the timers, their messages and their signals, and overwrites the `value` of the first signal with that name. Nothing is sent yet.
-3. `loop()` calls `Scheduler::step()`, which calls `Timer::run()` on each timer. When a timer's interval has passed, it calls `DBCMessage::sendMessage()` on each of its messages and then increments its counters.
+3. `loop()` calls `Scheduler::step()`, which checks `Timer::due()` on each timer. When a timer's interval has passed, the scheduler sends each of its messages and then calls `Timer::advance()` to increment its counters. (Periodic transmission is currently disabled: the `current_scheduler.step()` call in `src/main.cpp`'s `loop()` is commented out, so the bus only carries received traffic until it is re-enabled.)
 4. `DBCMessage::getBytes()` starts from `default_payload` and writes each signal's raw value, then the rolling counter (see [Frame encoding](#frame-encoding)).
-5. If `crc_func` is set, `sendMessage()` computes `getCrc8(payload, dlc, final_xor)`, shifts the payload right by one byte and puts the CRC in byte 0, so the frame is `dlc + 1` bytes long.
-6. `CAN.sendMsgBuf(id, 0, len, bytes)` from `mcp_can` loads one of the MCP2515's transmit buffers over SPI. The MCP2515 handles arbitration and sends the standard 11-bit frame at 500 kbit/s through the TJA1050 transceiver.
+5. If `crc_func` is set, `Scheduler::send()` first runs `DBCMessage::encode()`, which computes `getCrc8(payload, dlc, final_xor)`, shifts the payload right by one byte and puts the CRC in byte 0, so the frame is `dlc + 1` bytes long.
+6. `Mcp2515Interface::write_frame()` calls `CAN.sendMsgBuf(id, 0, len, bytes)` from `mcp_can`, which loads one of the MCP2515's transmit buffers over SPI. The MCP2515 handles arbitration and sends the standard 11-bit frame at 500 kbit/s through the TJA1050 transceiver.
 
 ### Receive path (bus to browser)
 
 1. The MCP2515 receives every frame on the bus (`MCP_ANY` turns off acceptance filtering).
-2. `CANManager::readFrame()` runs once per `loop()` iteration. It polls `CAN.checkReceive()`, reads one frame with `CAN.readMsgBuf()` and appends it to `can_manager.history`. Once the history holds 100 frames, the oldest one is dropped first.
-3. Every 250 ms, `update_api()` compares `history` with `frames_snapshot`. If they differ, it copies `history` into the snapshot while holding `frames_mutex`.
-4. The snapshot is what the WebSocket `frames` message and `GET /api/read` return.
+2. `CANManager::readFrame()` runs once per `loop()` iteration for each bus. It asks the bus's `CANInterface` for one frame and appends it to that manager's `history`. Once the history holds 250 frames, the oldest one is dropped first. Every received frame is also passed to the registered callback, which feeds the OBD2 client and any input devices.
+3. Every 250 ms, `update_api()` compares each bus's `history` with its snapshot. If they differ, it copies the history into the snapshot while holding `frames_mutex`.
+4. The snapshots are what the WebSocket `frames` messages (one per bus) and `GET /api/read?bus=...` return.
 
 !!! note "A controller never receives its own frames"
     The MCP2515 does not receive the frames it sends, so the dashboard's **Received** table only shows traffic from other nodes. On our bench, those are the [frames the cluster sends](F30-cluster.md#packets-sent-by-the-cluster).
@@ -93,7 +98,7 @@ payload bit n ->  byte n / 8, bit n % 8            // little-endian (Intel) bit 
 - Bits that fall beyond `dlc` are dropped, and so are signals with `bit_length` 0 or above 64.
 - The counter is written the same way at `counter_start_bit`. That is 0 for every F30 message, so the counter sits in the low bits of payload byte 0.
 - The CRC is computed over the first `dlc` payload bytes after the counter has been written.
-- `sendMessage()` then puts the CRC in front of the payload. All bit positions in the firmware therefore refer to the payload: for a message with a CRC, payload byte *n* is byte *n + 1* on the bus.
+- The CRC is then put in front of the payload. All bit positions in the firmware therefore refer to the payload: for a message with a CRC, payload byte *n* is byte *n + 1* on the bus.
 
 ### Worked example: speed `0x1A1`
 
@@ -111,7 +116,7 @@ On the next cycle the counter is 1, so byte 1 becomes `C1` and the CRC changes w
 
 ## Scheduling and timing
 
-`src/devices/f30_cluster.cpp` builds one `Scheduler` with three timers:
+`src/devices/output/f30_cluster.cpp` builds one `Scheduler` with three timers:
 
 | Timer | Interval | Messages | Counters it increments |
 | --- | --- | --- | --- |
@@ -123,7 +128,7 @@ Which timer sends which message is shown in the *Period* column of the [implemen
 
 A counter only advances when the timer it is registered with (`Timer::counters`) fires. Messages on other timers just read its current value. For example, `counter_4bit` advances every 20 ms, while ignition (100 ms) and drive mode (500 ms) send whatever value it has at that moment.
 
-`Timer::run()` fires when `millis() > last_timestamp + interval`. The real period is therefore `interval + 1` ms, plus however long `loop()` takes to come back to the timer. `loop()` never blocks: CAN reads are non-blocking and the web server runs in its own task.
+`Timer::due()` fires when `millis() - last_timestamp >= interval` (wrap-safe 32-bit arithmetic). The real period is therefore `interval + 1` ms, plus however long `loop()` takes to come back to the timer. `loop()` never blocks: CAN reads are non-blocking and the web server runs in its own task.
 
 In total the firmware sends about 250 frames/s. With bit stuffing that is roughly 25-30 kbit/s, or about 5-6 % of the 500 kbit/s bus.
 
@@ -136,20 +141,18 @@ Two FreeRTOS tasks share state:
 
 ```mermaid
 flowchart TB
-    LOOP["Arduino loopTask<br/>loop():<br/>CANManager::readFrame()<br/>Scheduler::step()<br/>update_api()"]
+    LOOP["Arduino loopTask<br/>loop():<br/>CANManager::readFrame() per bus<br/>Scheduler::step()<br/>update_api()"]
     TCP["AsyncTCP task<br/>HTTP handlers<br/>WebSocket callbacks"]
 
-    HIST[("can_manager.history<br/>loop task only")]
-    SNAP[("frames_snapshot<br/>std::mutex frames_mutex")]
-    FLAG[("can_online<br/>std::atomic bool")]
+    HIST[("manager->history per bus<br/>loop task only")]
+    SNAP[("frames_snapshots per bus<br/>std::mutex frames_mutex")]
+    DTC[("Obd2Client DTC lists<br/>std::mutex, accessors return copies")]
     SIG[("DBCSignal::value<br/>plain double, no lock")]
     WSQ[("WebSocket send queues<br/>locked by the library")]
 
     LOOP <-->|"append / compare"| HIST
     LOOP -->|"copy every 250 ms"| SNAP
     SNAP -->|"copy under lock"| TCP
-    LOOP -->|"store"| FLAG
-    FLAG -->|"load"| TCP
     TCP -->|"updateSignalValue()"| SIG
     SIG -->|"read in getBytes()"| LOOP
     LOOP -->|"textAll()"| WSQ
@@ -158,44 +161,48 @@ flowchart TB
 
 | Shared data | Writer | Readers | Protection |
 | --- | --- | --- | --- |
-| `can_manager.history` | `loopTask` (`readFrame`) | `loopTask` (`update_api`) | None needed, only the loop task touches it |
-| `frames_snapshot` | `loopTask` (`update_api`) | AsyncTCP (`frames_json()`) | `std::mutex frames_mutex`. Readers copy the vector under the lock and serialise it after releasing it. |
-| `can_online` | `loopTask` (`update_api`) | AsyncTCP (`state_json()`) | `std::atomic<bool>` |
+| `manager->history` | `loopTask` (`readFrame`) | `loopTask` (`update_api`) | None needed, only the loop task touches it |
+| `frames_snapshots` | `loopTask` (`update_api`) | AsyncTCP (`frames_json()`) | `std::mutex frames_mutex`. Readers copy the vector under the lock and serialise it after releasing it. |
+| `Obd2Client` DTC lists | `loopTask` (`on_frame`, `update`) | AsyncTCP (`/api/obd2` handler) | `std::mutex`. The `stored()`/`pending()`/`permanent()` accessors return copies, so handlers never hold a reference into client state. |
 | `DBCSignal::value` | AsyncTCP (`updateSignalValue`) | `loopTask` (`getBytes`), AsyncTCP (`state_json`) | None (see [Known limitations](#known-limitations)) |
 | WebSocket send queues | Both tasks (`textAll`, `text`) | AsyncTCP | Locking inside ESPAsyncWebServer / AsyncTCP |
 
-JSON parsing and serialisation run on the AsyncTCP task, and `loop()` copies the RX history at most four times per second instead of locking it for every received frame. Both choices keep slow work away from the timing-sensitive loop.
+JSON parsing and serialisation run on the AsyncTCP task, and `loop()` copies each bus's RX history at most four times per second instead of locking it for every received frame. Both choices keep slow work away from the timing-sensitive loop.
 
 ## Module responsibilities
 
 | Module | Files | Responsibility |
 | --- | --- | --- |
-| Application entry | `src/main.cpp` | Defines the global objects (`CAN`, `server`, `ws`, `can_manager`, `current_scheduler`). `setup()` brings up the network ([details](setup.md#network-behaviour-at-boot)), starts the MCP2515 without blocking, starts the API and loads the F30 scheduler. `loop()` reads CAN, steps the scheduler, retries CAN init every 5 s while it is down, and calls `update_api()`. |
-| CAN I/O | `include/can.hpp` | Header-only, there is no `can.cpp`. Holds the default `SPI_CS_PIN`, `extern MCP_CAN CAN`, `CANFrame`, and `CANManager` with its 100-frame RX history. |
-| DBC model | `include/dbc/dbc_signal.hpp`, `include/dbc/dbc_message.hpp` | `DBCSignal` and `DBCMessage`. `getBytes()` encodes the payload; `sendMessage()` adds the CRC and sends the frame. |
+| Application entry | `src/main.cpp` | Defines the `Mcp2515Interface`s, their `CANManager`s, `current_scheduler`, `obd2_client` and the bus table (one bus in the default configuration; add more by registering additional `CANManager` instances). `setup()` brings up the network ([details](setup.md#network-behaviour-at-boot)), initializes each bus with retries, starts the API and loads the F30 scheduler. `loop()` reads each ready bus, steps the scheduler (currently disabled — see the transmit path), retries CAN init every 5 s while a bus is down, and calls `update_api()`. |
+| CAN abstraction | `include/can_interface.hpp` | `CANFrame` and the abstract `CANInterface` (init/ready/read_frame/write_frame), plus `Mcp2515Interface`, which owns its own `MCP_CAN` instance. One instance per physical bus; the CS pins are constants next to the definitions in `src/main.cpp`. |
+| CAN manager | `include/can.hpp` | `CANManager`, which holds a 250-frame RX history (a `RingBuffer`) and forwards every frame to its callback. |
+| DBC model | `include/dbc/dbc_signal.hpp`, `include/dbc/dbc_message.hpp` | `DBCSignal` and `DBCMessage`. `getBytes()` encodes the payload; `encode()` adds the CRC and returns the frame length, and `Scheduler::send()` writes it to the bus. |
 | Checksum | `include/crc/crc.hpp` | 256-entry lookup table and `getCrc8()` (algorithm under [Checksum](F30-cluster.md#checksum)) |
-| Scheduling | `include/counter.hpp`, `include/timer.hpp`, `src/timer.cpp`, `include/scheduler.hpp`, `src/scheduler.cpp` | `Counter` is a wrapping counter with a configurable range and step. `Timer` sends its messages and increments its counters. `Scheduler` steps all timers and looks signals up by name. |
-| Device profiles | `include/devices.hpp`, `src/devices/f30_cluster.cpp`, `src/devices/a4b7_radio.cpp` | Factory functions that build a configured `Scheduler`: the [BMW F30 cluster](F30-can-ids.md) and the Audi A4 B7 radio (stub) |
-| Web API | `include/http/api.hpp`, `src/http/api.cpp` | `init_api()` registers the HTTP routes and `/ws`, and `update_api()` publishes from `loop()` (see the [API reference](api.md)) |
-| Web dashboard | `include/http/html.hpp` | The single-page app as one `PROGMEM` string. It turns controls into signal values, runs the WebSocket client with HTTP fallback, and shows the telemetry and CAN monitor. |
+| Scheduling | `include/counter.hpp`, `include/timer.hpp`, `src/timer.cpp`, `include/scheduler.hpp`, `src/scheduler.cpp` | `Counter` is a wrapping counter with a configurable range and step. `Timer` exposes `due()`/`advance()`; the scheduler sends a due timer's messages and then advances its counters. `Scheduler` owns all three (plus the signals) via `unique_ptr`, is bound to one `CANInterface`, exposes the `add_*` builder API and looks signals up in a hash map. |
+| Device profiles | `include/devices.hpp`, `src/devices/output/f30_cluster.cpp`, `src/devices/input/yaris_gr2.cpp` | Output builders fill a `Scheduler` with a device's timers, messages and signals (the [BMW F30 cluster](F30-can-ids.md)). Input devices bring up a peripheral and consume received frames: the Yaris GR2 cluster display drives an SSD1306 panel and decodes wheel speed, RPM and more from the bus. Shared ID mappings live in `src/devices/mappings/`. |
+| OBD-II client | `include/obd2.hpp`, `src/obd2.cpp` | `Obd2Client`: polls modes 03/07/0A on `0x7DF`, reassembles ISO-TP answers per ECU, decodes trouble codes (see [OBD-II](OBD2-overview.md)) |
+| Web API | `include/http/api.hpp`, `src/http/api.cpp` | `init_api(server, ws, buses)` registers the HTTP routes and `/ws` for a list of buses, and `update_api()` publishes from `loop()` (see the [API reference](api.md)) |
+| Web pages | `web/*.html`, `scripts/gen_pages.py`, `include/http/generated/html_*.hpp` | Four self-contained pages (index, cluster, monitor, OBD2). The Python script converts `web/*.html` into `PROGMEM` string headers before each build, so the pages work with no filesystem image. |
 | Logging | `include/logger.hpp` | `Logger::print(level, module, fmt, ...)` with `ERROR`, `INFO` and `DEBUG` levels. The active level is `INFO`. |
-| OBD-II | `include/obd2.hpp` | Functional request ID and PID constants ([OBD-II](OBD2-overview.md)) |
-| Configuration | `include/secrets.hpp` (git-ignored), `include/secrets.example.hpp`, `platformio.ini` | Wi-Fi credentials and the CS pin; board, build flags and libraries |
+| Configuration | `include/secrets.hpp` (git-ignored), `include/secrets.example.hpp`, `platformio.ini` | Wi-Fi credentials; board, build flags, libraries and the page generator pre-hook |
 
 ## Design decisions
 
-- A device is described as data (timers, messages and signals). Adding one means writing a single factory function, and the web API finds its signals through the scheduler without any changes.
+- The CAN transport sits behind the abstract `CANInterface`, so the MCP2515 can be swapped for another controller (ESP32 TWAI, SLCAN, ...) without touching messages, schedulers or devices. Several interfaces can coexist, one per bus.
+- A device is described as data (timers, messages and signals) built through the scheduler's `add_*` functions. Adding one means writing a single builder function, and the web API finds its signals through the scheduler without any changes.
+- Each `Scheduler` is bound to one `CANInterface`, and each `Obd2Client` to one bus. Multiple schedulers can therefore run on different CAN networks at the same time.
 - Clients send signal values by name and never raw frames. Counters, CRCs and timing always come from the firmware, so a client cannot send a frame with a bad checksum or break the timing the cluster expects.
-- CAN start-up does not block. A missing or badly wired MCP2515 should not stop us from debugging over Wi-Fi, so CAN init is retried in the background and all CAN calls are skipped while `can_ready` is false. Without a responding controller, SPI reads return garbage, such as DLC values up to 15.
-- The dashboard is compiled into flash. It works on the fallback access point with no internet and needs no separate filesystem image.
+- CAN start-up does not block. A missing or badly wired MCP2515 should not stop us from debugging over Wi-Fi, so CAN init is retried every 5 s per bus and all CAN calls are skipped while the interface is down. Without a responding controller, SPI reads return garbage, such as DLC values up to 15.
+- The web pages are generated into flash from `web/*.html`. They work on the fallback access point with no internet and need no separate filesystem image.
 - Every accepted change triggers a `state` broadcast with the re-encoded payloads. The transmit table in every open browser updates within milliseconds instead of waiting for the next 1 s status message.
 
 ## Known limitations
 
 - The fuel mapping is empirical and may depend on the cluster's market version (see [Fuel level](F30-can-ids.md#fuel-level)). The temperature gauge does not show values correctly yet.
-- OBD-II is not implemented. Only the background notes and the PID constants exist (see [OBD-II](OBD2-overview.md)).
-- Only the F30 profile is implemented. The Audi A4 B7 radio profile is an empty stub.
-- `loop()` polls the MCP2515. The interrupt pin is not used and no hardware acceptance filters are set.
+- Periodic transmission is disabled for now: `current_scheduler.step()` is commented out in `loop()` (`src/main.cpp`), so the scheduler is built but sends nothing until it is re-enabled.
+- Only one bus (`main`) is registered in the default configuration. Additional buses are supported — see [Multiple buses](api.md#multiple-buses) — but need an extra MCP2515 wired up.
+- The Yaris GR2 input profile (`src/devices/input/yaris_gr2.cpp`) decodes a hand-derived layout; the repo has no DBC for that vehicle, so the byte offsets still need verification against a CAN log (the display shows the raw frame as a fallback).
+- `loop()` polls each MCP2515. The interrupt pin is not used and no hardware acceptance filters are set.
 - `Logger::print` formats messages, but its `Serial.printf` call is commented out, so nothing gets printed.
 - Signals can only be packed as unsigned, little-endian (Intel) bit fields. The `is_signed` and `is_little_endian` fields of `DBCSignal` are not used yet.
 - Signal values are not synchronised between the two tasks. The AsyncTCP task writes them (plain `double` fields) and the loop task reads them without a lock. The scheduler's structure never changes after `setup()`, so the worst case is one frame carrying a value that is one update old. A torn read of an 8-byte `double` is possible in theory on the 32-bit Xtensa core, but it has no practical effect here. A production version should add a lock or store the raw value in an atomic integer.

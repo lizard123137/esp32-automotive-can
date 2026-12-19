@@ -2,7 +2,6 @@
 #include <WiFi.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -11,7 +10,13 @@
 
 #include "can.hpp"
 #include "http/api.hpp"
-#include "http/html.hpp"
+// Page headers are generated from web/*.html by scripts/gen_pages.py (PIO pre-hook).
+#include "http/generated/html_cluster.hpp"
+#include "http/generated/html_index.hpp"
+#include "http/generated/html_monitor.hpp"
+#include "http/generated/html_obd2.hpp"
+#include "obd2.hpp"
+#include "logger.hpp"
 #include "scheduler.hpp"
 
 static constexpr unsigned long FRAMES_INTERVAL_MS = 250;
@@ -19,26 +24,61 @@ static constexpr unsigned long STATE_INTERVAL_MS = 1000;
 static constexpr size_t MAX_BODY_SIZE = 256;
 
 static AsyncWebSocket *websocket = nullptr;
-static std::atomic<bool> can_online{false};
 
-// can_manager.history is modified by loop() while the HTTP/WebSocket handlers run on the async_tcp task,
-// so update_api() copies it here and the handlers only ever read the copy.
+// The buses registered in init_api(), in registration order. Index 0 is the default for /api/read.
+static std::vector<CANManager*> api_buses;
+
+// Each bus' manager->history is modified by loop() while the HTTP/WebSocket handlers run on the
+// async_tcp task, so update_api() copies them here and the handlers only ever read the copies.
+// Indexed in parallel with api_buses.
 static std::mutex frames_mutex;
-static std::vector<CANFrame> frames_snapshot;
+static std::vector<std::vector<CANFrame>> frames_snapshots;
+
+// Returns the index of the named bus, or -1 if unknown. Empty name selects the first bus.
+static int find_bus(const String& name) {
+    if (name.length() == 0) {
+        return api_buses.empty() ? -1 : 0;
+    }
+    for (size_t i = 0; i < api_buses.size(); ++i) {
+        if (name == api_buses[i]->name()) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+static bool bus_ready(int index) {
+    return index >= 0 && static_cast<size_t>(index) < api_buses.size()
+           && api_buses[index]->interface().ready();
+}
+
+// Name of the bus the OBD2 client currently polls, or "" if it is not one of the registered buses.
+static String obd2_bus_name() {
+    for (CANManager* bus : api_buses) {
+        if (&bus->interface() == obd2_client.bus()) {
+            return bus->name();
+        }
+    }
+    return "";
+}
 
 //
 // JSON payloads
 //
 
-static String frames_json() {
+static String frames_json(int bus_index) {
     std::vector<CANFrame> frames;
     {
         std::lock_guard<std::mutex> lock(frames_mutex);
-        frames = frames_snapshot;
+        if (bus_index < 0 || static_cast<size_t>(bus_index) >= frames_snapshots.size()) {
+            return "{}";
+        }
+        frames = frames_snapshots[bus_index];
     }
 
     JsonDocument doc;
     doc["type"] = "frames";
+    doc["bus"] = api_buses[bus_index]->name();
     JsonArray frames_array = doc["frames"].to<JsonArray>();
 
     for (const auto& frame : frames) {
@@ -59,10 +99,17 @@ static String frames_json() {
 static String state_json() {
     JsonDocument doc;
     doc["type"] = "state";
-    doc["can"] = can_online.load();
     doc["uptime"] = millis();
     doc["heap"] = ESP.getFreeHeap();
     doc["clients"] = websocket->count();
+
+    // "can" keeps the readiness of the first (default) bus for pages that only show one indicator
+    doc["can"] = bus_ready(0);
+
+    JsonObject buses_obj = doc["buses"].to<JsonObject>();
+    for (size_t i = 0; i < api_buses.size(); ++i) {
+        buses_obj[api_buses[i]->name()] = bus_ready(static_cast<int>(i));
+    }
 
     JsonObject net_obj = doc["net"].to<JsonObject>();
     if (WiFi.status() == WL_CONNECTED) {
@@ -75,14 +122,14 @@ static String state_json() {
     }
 
     JsonObject signals_obj = doc["signals"].to<JsonObject>();
-    JsonArray tx_array = doc["tx"].to<JsonArray>();
-    for (const auto& timer : current_scheduler.timers) {
-        for (const auto& message : timer->messages) {
-            for (const auto& signal : message->signals) {
-                signals_obj[signal.name] = signal.value;
-            }
+    for (const auto& [name, value] : current_scheduler.signal_values()) {
+        signals_obj[name] = value;
+    }
 
-            // Payload as built by getBytes(); sendMessage() prepends a CRC byte when crc_func is set
+    JsonArray tx_array = doc["tx"].to<JsonArray>();
+    for (const auto& [timer_name, timer] : current_scheduler.timers()) {
+        for (const auto& message : timer->messages) {
+            // Payload as built by getBytes(); encode() prepends a CRC byte when crc_func is set
             JsonObject tx_obj = tx_array.add<JsonObject>();
             tx_obj["id"] = message->id;
             tx_obj["crc"] = static_cast<bool>(message->crc_func);
@@ -146,8 +193,14 @@ static bool read_value(AsyncWebServerRequest *request, double &value) {
     return variant.is<double>() && std::isfinite(value);
 }
 
-void init_api(AsyncWebServer& server, AsyncWebSocket& ws) {
+void init_api(AsyncWebServer& server, AsyncWebSocket& ws, const std::vector<CANManager*>& buses) {
     websocket = &ws;
+    api_buses = buses;
+
+    {
+        std::lock_guard<std::mutex> lock(frames_mutex);
+        frames_snapshots.assign(api_buses.size(), {});
+    }
 
     //
     // WebSocket Setup
@@ -156,7 +209,9 @@ void init_api(AsyncWebServer& server, AsyncWebSocket& ws) {
         if (type == WS_EVT_CONNECT) {
             Logger::print(INFO, "WebSocket", "Client connected: %u", client->id());
             client->text(state_json());
-            client->text(frames_json());
+            for (size_t i = 0; i < api_buses.size(); ++i) {
+                client->text(frames_json(static_cast<int>(i)));
+            }
             return;
         }
         if (type == WS_EVT_DISCONNECT) {
@@ -180,7 +235,9 @@ void init_api(AsyncWebServer& server, AsyncWebSocket& ws) {
 
         if (doc["type"] == "sync") {
             client->text(state_json());
-            client->text(frames_json());
+            for (size_t i = 0; i < api_buses.size(); ++i) {
+                client->text(frames_json(static_cast<int>(i)));
+            }
             return;
         }
 
@@ -200,18 +257,81 @@ void init_api(AsyncWebServer& server, AsyncWebSocket& ws) {
     // HTTP Endpoints Setup
     //
     server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
-        request->send_P(200, "text/html", html);
+        request->send_P(200, "text/html", html_index);
+    });
+
+    server.on("/cluster", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send_P(200, "text/html", html_cluster);
+    });
+
+    server.on("/obd2", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send_P(200, "text/html", html_obd2);
+    });
+
+    server.on("/monitor", HTTP_GET, [](AsyncWebServerRequest *request) {
+        request->send_P(200, "text/html", html_monitor);
     });
 
     server.on("/api/read", HTTP_GET, [](AsyncWebServerRequest *request) {
-        request->send(200, "application/json", frames_json());
+        const int bus = find_bus(request->getParam("bus") ? request->getParam("bus")->value() : "");
+        if (bus < 0) {
+            request->send(404, "application/json", "{\"status\":\"error\",\"message\":\"Unknown bus\"}");
+            return;
+        }
+        request->send(200, "application/json", frames_json(bus));
+    });
+
+    // Read diagnostic trouble codes gathered by the OBD2 client.
+    server.on("/api/obd2", HTTP_GET, [](AsyncWebServerRequest *request) {
+        JsonDocument doc;
+        doc["polling"] = obd2_client.busy();
+        doc["bus"] = obd2_bus_name();
+
+        JsonArray buses_array = doc["buses"].to<JsonArray>();
+        for (CANManager* bus : api_buses) {
+            buses_array.add(bus->name());
+        }
+
+        JsonArray stored_array = doc["stored"].to<JsonArray>();
+        for (const auto& dtc : obd2_client.stored()) {
+            stored_array.add(dtc.code);
+        }
+
+        JsonArray pending_array = doc["pending"].to<JsonArray>();
+        for (const auto& dtc : obd2_client.pending()) {
+            pending_array.add(dtc.code);
+        }
+
+        JsonArray permanent_array = doc["permanent"].to<JsonArray>();
+        for (const auto& dtc : obd2_client.permanent()) {
+            permanent_array.add(dtc.code);
+        }
+
+        String json;
+        serializeJson(doc, json);
+        request->send(200, "application/json", json);
+    });
+
+    // Switch the bus the OBD2 client polls.
+    server.on("^\\/api\\/obd2\\/bus\\/([\\w-]+)$", HTTP_POST, [](AsyncWebServerRequest *request) {
+        const int bus = find_bus(request->pathArg(0));
+        if (bus < 0) {
+            request->send(404, "application/json", "{\"status\":\"error\",\"message\":\"Unknown bus\"}");
+            return;
+        }
+        obd2_client.set_bus(&api_buses[bus]->interface());
+        Logger::print(INFO, "API", "OBD2 client switched to bus '%s'", api_buses[bus]->name());
+        String response = "{\"status\":\"success\",\"bus\":\"";
+        response += api_buses[bus]->name();
+        response += "\"}";
+        request->send(200, "application/json", response);
     });
 
     server.on("/api/scheduler", HTTP_GET, [](AsyncWebServerRequest *request) {
         JsonDocument doc;
         JsonArray timers_array = doc["timers"].to<JsonArray>();
 
-        for (const auto& timer : current_scheduler.timers) {
+        for (const auto& [timer_name, timer] : current_scheduler.timers()) {
             JsonObject timer_obj = timers_array.add<JsonObject>();
             timer_obj["interval"] = timer->interval;
 
@@ -231,12 +351,12 @@ void init_api(AsyncWebServer& server, AsyncWebSocket& ws) {
                 JsonArray signals_array = message_obj["signals"].to<JsonArray>();
                 for (const auto& signal : message->signals) {
                     JsonObject signal_obj = signals_array.add<JsonObject>();
-                    signal_obj["name"] = signal.name;
-                    signal_obj["start_bit"] = signal.start_bit;
-                    signal_obj["bit_length"] = signal.bit_length;
-                    signal_obj["factor"] = signal.factor;
-                    signal_obj["offset"] = signal.offset;
-                    signal_obj["value"] = signal.value;
+                    signal_obj["name"] = signal->name;
+                    signal_obj["start_bit"] = signal->start_bit;
+                    signal_obj["bit_length"] = signal->bit_length;
+                    signal_obj["factor"] = signal->factor;
+                    signal_obj["offset"] = signal->offset;
+                    signal_obj["value"] = signal->value;
                 }
             }
         }
@@ -278,10 +398,9 @@ void init_api(AsyncWebServer& server, AsyncWebSocket& ws) {
     server.begin();
 }
 
-// Called from loop(): streams new CAN frames every 250 ms and the state (telemetry + TX payloads) every second.
-void update_api(bool can_ready) {
-    can_online = can_ready;
-    if (websocket == nullptr) {
+// Called from loop(): streams new CAN frames per bus every 250 ms and the state (telemetry + TX payloads) every second.
+void update_api() {
+    if (websocket == nullptr || api_buses.empty()) {
         return;
     }
 
@@ -298,18 +417,20 @@ void update_api(bool can_ready) {
             return a.id == b.id && a.dlc == b.dlc && std::equal(a.data.begin(), a.data.begin() + len, b.data.begin());
         };
 
-        bool changed;
-        {
-            std::lock_guard<std::mutex> lock(frames_mutex);
-            changed = !std::equal(frames_snapshot.begin(), frames_snapshot.end(),
-                                  can_manager.history.begin(), can_manager.history.end(), same_frame);
-            if (changed) {
-                frames_snapshot = can_manager.history;
+        for (size_t i = 0; i < api_buses.size(); ++i) {
+            bool changed;
+            {
+                std::lock_guard<std::mutex> lock(frames_mutex);
+                changed = !std::equal(frames_snapshots[i].begin(), frames_snapshots[i].end(),
+                                      api_buses[i]->history.begin(), api_buses[i]->history.end(), same_frame);
+                if (changed) {
+                    frames_snapshots[i].assign(api_buses[i]->history.begin(), api_buses[i]->history.end());
+                }
             }
-        }
 
-        if (changed && websocket->count() > 0) {
-            websocket->textAll(frames_json());
+            if (changed && websocket->count() > 0) {
+                websocket->textAll(frames_json(static_cast<int>(i)));
+            }
         }
     }
 

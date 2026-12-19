@@ -22,7 +22,7 @@ This guide covers wiring, firmware configuration, flashing, the web dashboard, a
 
 ### XIAO ESP32-S3 to MCP2515 module (SPI)
 
-The MCP2515 uses the board's default SPI pins. The firmware selects the chip with `SPI_CS_PIN`.
+The MCP2515 uses the board's default SPI pins. The firmware selects the chip with the `CAN_CS_PIN` constant in `src/main.cpp`.
 
 | MCP2515 module pin | XIAO ESP32-S3 pin | ESP32-S3 GPIO | Notes |
 | --- | --- | --- | --- |
@@ -31,13 +31,11 @@ The MCP2515 uses the board's default SPI pins. The firmware selects the chip wit
 | `SCK` | `D8` | GPIO7 | SPI clock |
 | `SI` | `D10` | GPIO9 | MOSI |
 | `SO` | `D9` | GPIO8 | MISO |
-| `CS` | `D2` | GPIO3 | Must match `SPI_CS_PIN`, see below |
+| `CS` | `D2` | GPIO3 | Must match `CAN_CS_PIN`, see below |
 | `INT` | not connected | - | The firmware polls the MCP2515 |
 
-!!! warning "The chip-select pin must match `SPI_CS_PIN`"
-    `include/can.hpp` defines `SPI_CS_PIN` as 3 (GPIO3 = `D2`), which matches the schematic. `include/secrets.example.hpp` redefines it as 5 (GPIO5 = `D4`). `src/main.cpp` includes `secrets.hpp` after `can.hpp`, so the value in your `secrets.hpp` wins, and the compiler warns that `SPI_CS_PIN` is redefined.
-
-    Make the value match your wiring: use `3` (or delete the line) for CS on `D2`, or keep `5` and wire CS to `D4`. If they don't match, the dashboard shows **MCP2515 Offline**.
+!!! warning "The chip-select pin must match `CAN_CS_PIN`"
+    `src/main.cpp` defines `CAN_CS_PIN` as 3 (GPIO3 = `D2`), which matches the schematic. Change the constant there if you wire CS to another pin. If the value doesn't match your wiring, the dashboard shows **MCP2515 Offline**.
 
 !!! note "5 V module and 3.3 V GPIO"
     On the common blue MCP2515 module, the MCP2515 and the TJA1050 both run from `VCC`, so the `SO` (MISO) output swings to 5 V. ESP32-S3 GPIOs are 3.3 V and are not specified as 5 V tolerant. It worked on our bench, but a resistor divider or a level shifter on `SO` is the safer choice for anything beyond a lab demo.
@@ -69,18 +67,16 @@ To check the termination, switch everything off and measure the resistance betwe
 
 ### Crystal and bit rate
 
-The firmware expects an 8 MHz crystal on the MCP2515 module and a 500 kbit/s bus. `MCP_ANY` turns off the acceptance filters:
+The firmware expects an 8 MHz crystal on the MCP2515 module and a 500 kbit/s bus. The bus is brought up by the `Mcp2515Interface` instances in `src/main.cpp`; `MCP_ANY` turns off the acceptance filters:
 
 ```cpp title="src/main.cpp"
-static bool init_can() {
-    // IMPORTANT! Some older vehicles use 250kbps.
-    if (CAN.begin(MCP_ANY, CAN_500KBPS, MCP_8MHZ) != CAN_OK) {
-        return false;
-    }
-    CAN.setMode(MCP_NORMAL);
-    return true;
-}
+static constexpr uint8_t CAN_CS_PIN = 3;
+static Mcp2515Interface main_interface(CAN_CS_PIN, MCP_ANY, CAN_500KBPS, MCP_8MHZ);
 ```
+
+The default configuration registers one bus (`main`). Adding another bus is one `CANInterface` + one `CANManager` + one entry in the `buses[]` table — for example a second MCP2515 on another CS pin, built exactly like the first (see [Multiple buses](api.md#multiple-buses)).
+
+`setup()` calls `init()` on each interface up to three times, and `loop()` retries every 5 s while a bus is down, so a missing module never blocks boot or Wi-Fi.
 
 Check the marking on the module's crystal. `8.000` matches the code. If it says `16.000`, change `MCP_8MHZ` to `MCP_16MHZ`.
 
@@ -88,7 +84,7 @@ With the wrong setting, the MCP2515 still initialises and the dashboard shows **
 
 ## 2. Firmware configuration
 
-### Wi-Fi credentials and CS pin
+### Wi-Fi credentials
 
 We keep credentials out of version control. Copy the template and fill it in:
 
@@ -101,10 +97,9 @@ cp include/secrets.example.hpp include/secrets.hpp
 // Copy this file to include/secrets.hpp (git-ignored) and fill in your own values.
 #define WIFI_SSID "Your_WiFi_SSID"
 #define WIFI_PASS "Your_WiFi_Password"
-#define SPI_CS_PIN 5
 ```
 
-`include/secrets.hpp` is listed in `.gitignore`. Set `SPI_CS_PIN` to match your [wiring](#xiao-esp32-s3-to-mcp2515-module-spi).
+`include/secrets.hpp` is listed in `.gitignore`. It only holds Wi-Fi credentials; CAN settings such as the CS pin live next to the interface definitions in `src/main.cpp`.
 
 ### Network behaviour at boot
 
@@ -143,6 +138,15 @@ In VS Code you can use the **Upload and Monitor** button in the PlatformIO tab i
     `Serial` runs at 9600 baud, but `Logger` output is disabled (see [Known limitations](architecture.md#known-limitations)), so the monitor only shows boot ROM messages. Use the dashboard's telemetry drawer to check the device's state instead.
 
 ## 3. Using the web dashboard
+
+The ESP32 serves four pages. The index at `/` links to all of them:
+
+- `/cluster` - the F30 cluster dashboard (the one this section describes);
+- `/monitor` - a CAN monitor with a per-bus received-frames table and the TX schedule;
+- `/obd2` - stored, pending and permanent diagnostic trouble codes (see [OBD-II](OBD2-overview.md));
+- `/` - the tool selection page.
+
+The monitor and OBD2 pages have a bus selector in their header, so they can read from any registered bus — with the default single-bus configuration the selector simply shows `main`.
 
 Open the dashboard from a device on the same network:
 
@@ -187,11 +191,14 @@ The drawer at the bottom of the page can be opened and closed. It shows:
 | --- | --- |
 | Summary line | CAN status, IP address, free heap and uptime |
 | Link | WebSocket, HTTP fallback, Connecting, or Offline with a retry countdown |
-| Frames received | Frames currently buffered on the ESP32 (up to 100) |
+| Frames received | Frames currently buffered on the ESP32 (up to 250) |
 | Frames sent | Transmit rate, estimated from the scheduler's timer periods |
 | Clients | Connected WebSocket clients |
 | Transmitted table | Every scheduled message with its live payload. `CRC +` marks messages that get a CRC byte on the bus, and a payload cell flashes when one of the message's signals changes. |
 | Received table | The last frames read from the bus, newest first, with a **Pause** button |
+
+!!! note "Transmission currently disabled"
+    The scheduler and its transmit table still work, but the `current_scheduler.step()` call in `loop()` (`src/main.cpp`) is commented out at the moment, so no periodic frames are actually sent and the **Frames sent** rate stays at 0. See [Transmit path](architecture.md#transmit-path-browser-to-cluster).
 
 All open browsers stay in sync. Reconnecting and the HTTP fallback are described in [How the dashboard uses the protocol](api.md#how-the-dashboard-uses-the-protocol).
 
@@ -199,7 +206,7 @@ All open browsers stay in sync. Reconnecting and the HTTP fallback are described
 
 | Symptom | What to check |
 | --- | --- |
-| Badge shows **MCP2515 Offline** | SPI wiring, the `SPI_CS_PIN` value, 5 V at the module's `VCC` |
+| Badge shows **MCP2515 Offline** | SPI wiring, the `CAN_CS_PIN` value in `src/main.cpp`, 5 V at the module's `VCC` |
 | **MCP2515 Active**, but the cluster does not react | Ignition ON, the crystal setting (8 vs 16 MHz), `CAN_H`/`CAN_L` swapped, termination, 12 V on cluster pins 1, 2 and 11 |
 | **Received** table stays empty | Expected while only the ESP32 is sending ([why](architecture.md#receive-path-bus-to-browser)). It fills up once the cluster is awake. |
 | `f30.local` does not open | The client doesn't support mDNS. Use the IP address, or check whether the device fell back to its access point. |

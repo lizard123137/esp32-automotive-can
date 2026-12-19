@@ -12,8 +12,13 @@
  *
  */
 
+#include "can.hpp"
 #include "scheduler.hpp"
 
-// Device scheduler function prototypes:
-Scheduler& init_scheduler_f30_cluster(void);
-Scheduler& init_scheduler_a4b7_radio(void);
+// Device scheduler builders: fill the given scheduler (already bound to a bus) with
+// the timers, messages and signals of the device.
+void init_scheduler_f30_cluster(Scheduler& scheduler);
+
+// Input devices: bring up their peripherals and consume frames received from a bus.
+bool yaris_gr2_init_display();
+void yaris_gr2_on_frame(const CANFrame& frame);

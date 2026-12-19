@@ -1,50 +1,48 @@
 #pragma once
 
-#include <mcp_can.h>
+#include <algorithm>
+#include <functional>
 
-#include <array>
-#include <vector>
-
-// The purpose of this is to give the entire application access to our MCP_CAN
-#define SPI_CS_PIN 3
-extern MCP_CAN CAN;
-
-struct CANFrame {
-    uint32_t id;
-    uint8_t dlc;
-    std::array<uint8_t, 8> data;
-};
+#include "can_interface.hpp"
+#include "utils/ring_buffer.hpp"
 
 class CANManager {
+private:
+    CANInterface& bus;
+    const char* name_;
+    std::function<void(const CANFrame&)> receive_callback;
+
 public:
-    // TODO If this is too slow replace with a circular buffer.
-    std::vector<CANFrame> history;
+    static constexpr size_t MAX_HISTORY_SIZE = 250;
 
-    static constexpr size_t MAX_HISTORY_SIZE = 100;
+    // The most recent received frames, oldest first.
+    RingBuffer<CANFrame, MAX_HISTORY_SIZE> history;
 
-    void readFrame() {
-        if (CAN.checkReceive() != CAN_MSGAVAIL) {
-            return;
+    CANManager(CANInterface& bus, const char* name = "") : bus(bus), name_(name) {}
+
+    CANInterface& interface() const { return this->bus; }
+
+    // Bus identifier, used by logging and the HTTP API.
+    const char* name() const { return this->name_; }
+
+    // Registers a consumer for every received frame (e.g. the OBD2 client).
+    void set_callback(std::function<void(const CANFrame&)> callback) {
+        this->receive_callback = std::move(callback);
+    }
+
+    bool readFrame() {
+        CANFrame frame{};
+
+        if (!this->bus.read_frame(frame)) {
+            return false;
         }
-        
-        unsigned long id;
-        uint8_t dlc;
-        uint8_t data[8];
-        
-        if (CAN.readMsgBuf(&id, &dlc, data) != CAN_OK) {
-            return;
+
+        history.push(frame);
+
+        if (receive_callback) {
+            receive_callback(frame);
         }
 
-        CANFrame frame;
-        frame.id = id;
-        frame.dlc = dlc;
-        std::copy(data, data + dlc, frame.data.begin());
-
-        if (history.size() >= MAX_HISTORY_SIZE) {
-            history.erase(history.begin());
-        }
-        history.push_back(frame);
+        return true;
     }
 };
-
-extern CANManager can_manager;

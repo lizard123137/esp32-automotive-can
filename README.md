@@ -7,7 +7,21 @@ As a demonstration of it working it can interface with a `BMW F30` gauge cluster
 
 ![Interfacing with F30 cluster](/docs/images/f30-cluster-working.gif)
 
-What doesn't work yet (the fuel and temperature gauges, `OBD II` scanning, other devices) is listed under [Known limitations](docs/architecture.md#known-limitations).
+What doesn't work yet (the fuel and temperature gauges, other devices) is listed under [Known limitations](docs/architecture.md#known-limitations).
+
+## Web pages
+
+The dashboard lives in [`web/`](web/) as four plain HTML pages (`index`, `cluster`, `monitor`, `obd2`). They are converted into C++ headers (`include/http/generated/html_*.hpp`) before each build by `scripts/gen_pages.py`, which `platformio.ini` registers as a PlatformIO pre-hook — so an ordinary build always embeds the current pages and you don't need to do anything manually:
+
+```shell
+pio run
+```
+
+The generated headers are only rewritten when the HTML actually changes, and the pages can also be previewed directly in a browser from `web/` (the API calls will fail without the ESP32, but the layout renders). To regenerate the headers without a full build:
+
+```shell
+python3 scripts/gen_pages.py
+```
 
 ## Documentation
 

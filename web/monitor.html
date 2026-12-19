@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1117">
+<title>CAN Monitor</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0e1117; --card: #161a22; --field: #11141a; --control: #1c212b;
+  --border: #232936; --border-strong: #2f3645;
+  --text: #e6e9ef; --text-2: #9aa3b2; --text-3: #646d7c;
+  --amber: #ff7500; --blue: #1b64ff; --green: #22c55e; --red: #ef4444;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; }
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.toolnav { display: flex; flex-wrap: wrap; gap: 8px; max-width: 1280px; margin: 0 auto; padding: 12px 16px 0; }
+.toolnav a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); color: var(--text-2); font-size: 12.5px; text-decoration: none; }
+.toolnav a.active { color: var(--text); border-color: var(--amber); }
+
+.bar { background: var(--card); border-bottom: 1px solid var(--border); margin-top: 12px; }
+.bar-inner { max-width: 1280px; margin: 0 auto; padding: 12px 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.title h1 { margin: 0; font-size: 16px; font-weight: 600; }
+.title p { margin: 2px 0 0; font: 12px var(--mono); color: var(--text-3); }
+.badges { display: flex; flex-wrap: wrap; gap: 8px; }
+.badge { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.badge i { width: 8px; height: 8px; border-radius: 50%; background: #3a4150; }
+.badge[data-s=ok] i { background: var(--green); }
+.badge[data-s=warn] i { background: var(--amber); }
+.badge[data-s=bad] i { background: var(--red); }
+.badge[data-s=pending] i { background: var(--amber); animation: pulse 1s steps(1) infinite; }
+@keyframes pulse { 50% { opacity: .25; } }
+
+.grid { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px 16px; }
+.card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.card-head h2 { margin: 0 auto 0 0; font-size: 14px; font-weight: 600; }
+.meta { font: 11.5px var(--mono); color: var(--text-3); }
+.btn { display: inline-flex; align-items: center; height: 32px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--control); cursor: pointer; font-size: 12.5px; }
+.btn[aria-pressed=true] { border-color: var(--amber); color: var(--amber); }
+.note { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--amber); border-radius: 4px; font-size: 12.5px; color: var(--text-2); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 1px; border: 1px solid var(--border); border-radius: 6px; background: var(--border); overflow: hidden; }
+.stats div { min-width: 0; padding: 10px 12px; background: var(--field); }
+.stats dt { font-size: 11.5px; color: var(--text-3); }
+.stats dd { margin: 3px 0 0; font: 13px var(--mono); overflow-wrap: anywhere; }
+.mon { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 14px; }
+.mon-head { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.mon-head h3 { margin: 0 auto 0 0; font-size: 13px; font-weight: 600; }
+.table-wrap { max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: var(--field); }
+table { width: 100%; border-collapse: collapse; font: 12.5px/1.3 var(--mono); }
+th { position: sticky; top: 0; padding: 8px 10px; border-bottom: 1px solid var(--border); background: var(--card); font: 600 11.5px var(--font); color: var(--text-3); text-align: left; white-space: nowrap; z-index: 1; }
+td { padding: 6px 10px; border-bottom: 1px solid #1a1f28; white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+td.id { color: var(--amber); }
+td.name { font-family: var(--font); color: var(--text-2); }
+td.dim { color: var(--text-3); }
+td.chg { animation: chg 1.2s ease-out; }
+@keyframes chg { from { background: color-mix(in srgb, var(--amber) 22%, transparent); color: var(--amber); } }
+.flag { margin-right: 6px; font-size: 11px; color: var(--text-3); }
+.empty { padding: 28px 16px; text-align: center; font-size: 12.5px; color: var(--text-3); }
+.filter { height: 30px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); font: 12.5px var(--mono); width: 180px; }
+select.filter { width: auto; padding-right: 26px; appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%); background-position: calc(100% - 14px) 13px, calc(100% - 9px) 13px; background-size: 5px 5px; background-repeat: no-repeat; cursor: pointer; }
+
+@media (max-width: 900px) { .mon { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) {
+  .rx-head { flex-wrap: wrap; row-gap: 8px; }
+  .rx-head h3 { flex-basis: 100%; margin: 0; }
+  .rx-head .filter { flex: 1 1 0; width: auto; min-width: 0; }
+}
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<nav class="toolnav" aria-label="Tools"><a href="/">Tools</a><a href="/cluster">F30 Cluster</a><a href="/obd2">OBD2</a><a href="/monitor" class="active">CAN Monitor</a></nav>
+
+<header class="bar">
+  <div class="bar-inner">
+    <div class="title">
+      <h1>CAN Monitor</h1>
+      <p id="host">ESP32-S3 · MCP2515</p>
+    </div>
+    <div class="badges">
+      <select class="filter" id="busSelect" aria-label="CAN bus" autocomplete="off"></select>
+      <span class="badge" id="wsBadge" data-s="pending"><i></i><span id="wsText">Connecting</span></span>
+      <span class="badge" id="canBadge" data-s=""><i></i><span id="canText">MCP2515 unknown</span></span>
+    </div>
+  </div>
+</header>
+
+<main class="grid">
+  <section class="card">
+    <dl class="stats">
+      <div><dt>Link</dt><dd id="stLink">--</dd></div>
+      <div><dt>Frames received</dt><dd id="stRx">--</dd></div>
+      <div><dt>Frames sent</dt><dd id="stTx">--</dd></div>
+      <div><dt>Clients</dt><dd id="stClients">--</dd></div>
+      <div><dt>Free heap</dt><dd id="stHeap">--</dd></div>
+      <div><dt>Uptime</dt><dd id="stUptime">--</dd></div>
+    </dl>
+  </section>
+
+  <div class="mon">
+    <section class="card">
+      <div class="mon-head"><h3>Transmitted</h3><span class="meta" id="txCount">--</span></div>
+      <p class="note" id="txNote" hidden>CAN is offline. Payloads stay up to date, but nothing is sent until the MCP2515 responds.</p>
+      <div class="table-wrap">
+        <table><thead><tr><th>ID</th><th>Message</th><th>Period</th><th>Payload</th></tr></thead><tbody id="txBody"></tbody></table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="mon-head rx-head">
+        <h3>Received</h3>
+        <input type="text" class="filter" id="rxFilter" placeholder="filter: ID or name" spellcheck="false">
+        <span class="meta" id="rxCount">--</span>
+        <button class="btn" id="pause" type="button" aria-pressed="false">Pause</button>
+      </div>
+      <div class="table-wrap">
+        <table><thead><tr><th>#</th><th>ID</th><th>Name</th><th>DLC</th><th>Data</th></tr></thead><tbody id="rxBody"></tbody></table>
+        <div class="empty" id="rxEmpty" hidden></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+(() => {
+'use strict';
+
+// From docs/F30-can-ids.md
+const KNOWN_IDS = {
+  0x0D7: 'Alive counter', 0x0F3: 'RPM', 0x12F: 'Ignition', 0x19B: 'Airbag', 0x1A1: 'Speed', 0x1F6: 'Blinkers',
+  0x202: 'Backlight', 0x21A: 'Lights', 0x289: 'Cruise control', 0x297: 'Seatbelt', 0x2A7: 'Power steering',
+  0x2C4: 'Engine temp', 0x33B: 'ACC', 0x349: 'Fuel', 0x369: 'TPMS', 0x36E: 'ABS', 0x36F: 'Parking brake',
+  0x3A7: 'Drive mode', 0x3F9: 'Oil', 0x3FD: 'Gear', 0x5C0: 'Alerts',
+};
+
+const STALE_MS = 4000;
+
+const $ = s => document.querySelector(s);
+const hex = (n, w = 2) => '0x' + (Math.max(0, Math.round(n)) >>> 0).toString(16).toUpperCase().padStart(w, '0');
+const bytes = data => (data || []).map(b => (b & 0xFF).toString(16).toUpperCase().padStart(2, '0')).join(' ');
+const esc = s => String(s).replace(/[&<>\"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+const state = {
+  schedule: [],
+  tx: [],
+  reported: {},
+  frames: [],
+  can: null,
+  buses: {},
+  bus: '',
+  heap: null,
+  uptime: null,
+  clients: null,
+  paused: false,
+  filter: '',
+};
+
+// Latest frame list per bus, so switching the selector does not show stale frames from another bus
+const framesByBus = new Map();
+
+function idText(raw) {
+  const ext = (raw & 0x80000000) !== 0;
+  const id = raw & 0x1FFFFFFF;
+  return { text: hex(id, ext ? 8 : 3) + (ext ? ' x' : ''), name: ext ? '' : (KNOWN_IDS[id] || '') };
+}
+
+//
+// WebSocket with auto-reconnect; HTTP polling keeps the tables usable while it is down
+//
+let ws = null;
+let retries = 0;
+let reconnectTimer = 0;
+let lastRx = 0;
+let pollTimer = 0;
+
+function wsOpen() { return !!ws && ws.readyState === WebSocket.OPEN; }
+
+function connect() {
+  clearTimeout(reconnectTimer);
+  if (ws && ws.readyState <= WebSocket.OPEN) return;
+  let sock;
+  try {
+    sock = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  } catch (e) {
+    startPolling();
+    scheduleReconnect();
+    return;
+  }
+  ws = sock;
+  renderStatus();
+  sock.onopen = () => { retries = 0; lastRx = Date.now(); stopPolling(); renderStatus(); };
+  sock.onmessage = e => {
+    lastRx = Date.now();
+    let msg;
+    try { msg = JSON.parse(e.data); } catch (err) { return; }
+    handleMessage(msg);
+  };
+  sock.onclose = () => { if (ws === sock) dropSocket(); };
+  sock.onerror = () => { if (ws === sock) dropSocket(); };
+}
+
+function dropSocket() {
+  const sock = ws;
+  ws = null;
+  if (sock) {
+    sock.onclose = sock.onerror = sock.onmessage = null;
+    try { sock.close(); } catch (e) {}
+  }
+  Object.assign(state, { can: null, buses: {}, tx: [] });
+  framesByBus.clear();
+  startPolling();
+  scheduleReconnect();
+}
+
+function scheduleReconnect() {
+  clearTimeout(reconnectTimer);
+  const delay = Math.min(8000, 500 * 2 ** retries++);
+  reconnectTimer = setTimeout(connect, delay);
+  renderStatus();
+}
+
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(poll, 1500);
+  poll();
+}
+function stopPolling() {
+  clearInterval(pollTimer);
+  pollTimer = 0;
+}
+async function poll() {
+  try {
+    const busParam = state.bus ? '?bus=' + encodeURIComponent(state.bus) : '';
+    const [read, sched] = await Promise.all([getJSON('/api/read' + busParam), getJSON('/api/scheduler')]);
+    if (wsOpen()) return;
+    if (read.bus) framesByBus.set(read.bus, read.frames || []);
+    receiveFrames(read.frames || []);
+    loadScheduler(sched);
+    renderStatus();
+  } catch (e) {}
+}
+
+function fetchTimeout(url, opts) {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 3000);
+  return fetch(url, Object.assign({ cache: 'no-store', signal: ctl.signal }, opts)).finally(() => clearTimeout(t));
+}
+async function getJSON(url) {
+  const r = await fetchTimeout(url);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+function handleMessage(msg) {
+  if (msg.type === 'state') {
+    updateBusSelect(msg.buses || {});
+    // Readiness of the selected bus; "can" is the fallback for servers that do not report per-bus state
+    const ready = msg.buses && Object.keys(msg.buses).length ? !!msg.buses[state.bus] : !!msg.can;
+    Object.assign(state, { can: ready, heap: msg.heap, uptime: msg.uptime, clients: msg.clients, tx: msg.tx || [] });
+    state.reported = msg.signals || {};
+    renderStatus();
+    renderTx();
+  } else if (msg.type === 'frames') {
+    framesByBus.set(msg.bus || state.bus, msg.frames || []);
+    if (!msg.bus || msg.bus === state.bus) receiveFrames(msg.frames || []);
+  }
+}
+
+//
+// Bus selector
+//
+function updateBusSelect(buses) {
+  const names = Object.keys(buses);
+  if (!names.length) return;
+  if (!names.includes(state.bus)) state.bus = names[0];
+
+  const select = $('#busSelect');
+  if (select.dataset.buses !== names.join(',')) {
+    select.dataset.buses = names.join(',');
+    select.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)} bus</option>`).join('');
+  }
+  select.value = state.bus;
+}
+
+$('#busSelect').onchange = e => {
+  state.bus = e.target.value;
+  receiveFrames(framesByBus.get(state.bus) || []);
+  renderStatus();
+  if (!wsOpen()) poll();
+};
+
+//
+// Status
+//
+function fmtUptime(ms) {
+  if (ms == null) return '--';
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const pad = n => String(n).padStart(2, '0');
+  return h >= 24 ? `${Math.floor(h / 24)}d ${pad(h % 24)}h` : `${h}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+
+function renderStatus() {
+  const link = wsOpen() ? { s: 'ok', text: 'Connected' }
+    : pollTimer ? { s: 'warn', text: 'HTTP fallback' }
+    : { s: 'pending', text: 'Connecting' };
+  $('#wsBadge').dataset.s = link.s;
+  $('#wsText').textContent = link.text;
+  $('#stLink').textContent = link.text;
+
+  const busLabel = state.bus ? `${state.bus} bus` : 'MCP2515';
+  const can = state.can === null ? { s: '', text: 'MCP2515 unknown' } : state.can ? { s: 'ok', text: `${busLabel} active` } : { s: 'bad', text: `${busLabel} offline` };
+  $('#canBadge').dataset.s = can.s;
+  $('#canText').textContent = can.text;
+  $('#txNote').hidden = state.can !== false;
+
+  $('#stHeap').textContent = state.heap != null ? Math.round(state.heap / 1024) + ' kB' : '--';
+  $('#stUptime').textContent = fmtUptime(state.uptime);
+  // Scheduled rate; Timer::run fires once more than `interval` ms have passed, hence the +1
+  const perSec = state.schedule.reduce((n, t) => n + (t.messages || []).length * 1000 / (t.interval + 1), 0);
+  $('#stTx').textContent = state.can ? `≈ ${Math.round(perSec)} /s` : state.can === false ? '0 /s' : '--';
+  $('#stClients').textContent = state.clients != null ? state.clients : '--';
+}
+
+//
+// Transmitted table: rows rebuilt only when the schedule changes
+//
+const txRows = new Map();
+let txLayout = '';
+
+function flash(el) {
+  el.classList.remove('chg');
+  void el.offsetWidth; // restart the animation
+  el.classList.add('chg');
+}
+
+function loadScheduler(data) {
+  state.schedule = (data && data.timers) || [];
+  renderTx();
+}
+
+function renderTx() {
+  const layout = JSON.stringify(state.schedule.map(t => [t.interval, (t.messages || []).map(m => m.id)]));
+  if (layout !== txLayout) {
+    txLayout = layout;
+    txRows.clear();
+    const body = $('#txBody');
+    body.innerHTML = '';
+    for (const timer of state.schedule) {
+      for (const msg of timer.messages || []) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="id">${hex(msg.id, 3)}</td><td class="name">${esc(msg.name)}</td><td class="dim">${timer.interval} ms</td><td></td>`;
+        txRows.set(msg.id, { cell: tr.lastElementChild, signals: (msg.signals || []).map(s => s.name), text: null, values: null });
+        body.append(tr);
+      }
+    }
+    if (!txRows.size) body.innerHTML = '<tr><td colspan="4" class="dim">Scheduler not loaded yet</td></tr>';
+    $('#txCount').textContent = `${txRows.size} message${txRows.size === 1 ? '' : 's'}`;
+  }
+
+  const live = new Map((state.tx || []).map(t => [t.id, t]));
+  for (const [id, row] of txRows) {
+    const tx = live.get(id);
+    const text = tx ? bytes(tx.data) : '';
+    if (text === row.text) continue;
+    row.cell.innerHTML = tx ? (tx.crc ? '<span class="flag" title="sendMessage() prepends a CRC-8 byte">CRC +</span>' : '') + text : '<span class="flag">needs WebSocket</span>';
+    const values = row.signals.map(n => state.reported[n]).join();
+    if (tx && row.text && values !== row.values) flash(row.cell);
+    row.text = text;
+    row.values = values;
+  }
+}
+
+//
+// Received table
+//
+function receiveFrames(frames) {
+  state.frames = frames;
+  $('#stRx').textContent = `${frames.length} buffered`;
+  if (!state.paused) renderRx();
+}
+
+function renderRx() {
+  const filter = state.filter.toLowerCase();
+  const frames = state.frames;
+  let shown = 0;
+  let rows = '';
+  for (let i = frames.length - 1; i >= 0; i--) {
+    const f = frames[i];
+    const id = idText(f.id);
+    if (filter && !id.text.toLowerCase().includes(filter) && !id.name.toLowerCase().includes(filter)) continue;
+    shown++;
+    rows += `<tr><td class="dim">${frames.length - i}</td><td class="id">${id.text}</td><td class="name">${esc(id.name || '—')}</td><td>${f.dlc}</td><td>${bytes(f.data)}</td></tr>`;
+  }
+  $('#rxBody').innerHTML = rows || '<tr><td colspan="5" class="dim">No frames match</td></tr>';
+  $('#rxCount').textContent = `${shown}${shown !== frames.length ? ' / ' + frames.length : ''} buffered`;
+  const empty = $('#rxEmpty');
+  empty.hidden = frames.length > 0;
+  empty.textContent = state.can === false
+    ? `${state.bus ? state.bus + ' bus' : 'CAN'} offline. The ESP32 retries the MCP2515 every 5 s.`
+    : 'No frames yet. The MCP2515 does not receive its own transmissions; frames appear when other nodes talk on the bus.';
+}
+
+$('#pause').onclick = e => {
+  state.paused = !state.paused;
+  e.currentTarget.setAttribute('aria-pressed', String(state.paused));
+  e.currentTarget.textContent = state.paused ? 'Resume' : 'Pause';
+  if (!state.paused) renderRx();
+};
+$('#rxFilter').oninput = e => { state.filter = e.target.value.trim(); renderRx(); };
+
+//
+// Boot
+//
+function loadScheduleOnce() {
+  getJSON('/api/scheduler').then(loadScheduler).catch(() => setTimeout(loadScheduleOnce, 3000));
+}
+
+$('#host').textContent = (location.host || 'offline preview') + ' · ESP32-S3 · MCP2515';
+renderStatus();
+loadScheduleOnce();
+connect();
+
+setInterval(() => {
+  if (wsOpen() && Date.now() - lastRx > STALE_MS) dropSocket();
+  renderStatus();
+}, 1000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  if (wsOpen()) ws.send(JSON.stringify({ type: 'sync' }));
+  else { retries = 0; connect(); }
+});
+})();
+</script>
+</body>
+</html>

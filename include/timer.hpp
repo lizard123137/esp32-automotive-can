@@ -14,9 +14,13 @@ public:
     std::vector<Counter*> counters;
 
     Timer(uint64_t interval)
-        : interval(interval) {}
+        : interval(interval),
+          last_timestamp(0) {}
 
-    int run();
+    bool due() const;
+
+    void advance();
+
 private:
-    uint64_t last_timestamp;
+    uint32_t last_timestamp;
 };

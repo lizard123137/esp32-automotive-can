@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e1117">
+<title>OBD2 Diagnostics</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0e1117; --card: #161a22; --field: #11141a; --control: #1c212b;
+  --border: #232936; --border-strong: #2f3645;
+  --text: #e6e9ef; --text-2: #9aa3b2; --text-3: #646d7c;
+  --amber: #ff7500; --blue: #1b64ff; --green: #22c55e; --red: #ef4444;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { min-height: 100vh; background: var(--bg); color: var(--text); font: 14px/1.45 var(--font); -webkit-font-smoothing: antialiased; }
+:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+[hidden] { display: none !important; }
+
+.toolnav { display: flex; flex-wrap: wrap; gap: 8px; max-width: 1280px; margin: 0 auto; padding: 12px 16px 0; }
+.toolnav a { display: inline-flex; align-items: center; height: 30px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); color: var(--text-2); font-size: 12.5px; text-decoration: none; }
+.toolnav a.active { color: var(--text); border-color: var(--amber); }
+
+.bar { background: var(--card); border-bottom: 1px solid var(--border); margin-top: 12px; }
+.bar-inner { max-width: 1280px; margin: 0 auto; padding: 12px 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+.title h1 { margin: 0; font-size: 16px; font-weight: 600; }
+.title p { margin: 2px 0 0; font: 12px var(--mono); color: var(--text-3); }
+.badges { display: flex; flex-wrap: wrap; gap: 8px; }
+.badge { display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+select.bus { height: 28px; padding: 0 26px 0 10px; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--field); color: var(--text-2); font: 12.5px var(--mono); appearance: none; background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%), linear-gradient(135deg, var(--text-3) 50%, transparent 50%); background-position: calc(100% - 14px) 12px, calc(100% - 9px) 12px; background-size: 5px 5px; background-repeat: no-repeat; cursor: pointer; }
+.badge i { width: 8px; height: 8px; border-radius: 50%; background: #3a4150; }
+.badge[data-s=ok] i { background: var(--green); }
+.badge[data-s=warn] i { background: var(--amber); animation: pulse 1s steps(1) infinite; }
+.badge[data-s=bad] i { background: var(--red); }
+@keyframes pulse { 50% { opacity: .25; } }
+
+.grid { max-width: 1280px; margin: 0 auto; padding: 16px; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px 16px; }
+.card-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.card-head h2 { margin: 0 auto 0 0; font-size: 14px; font-weight: 600; }
+.meta { font: 11.5px var(--mono); color: var(--text-3); }
+.note { margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--border-strong); border-left: 3px solid var(--amber); border-radius: 4px; font-size: 12.5px; color: var(--text-2); }
+ul.dtcs { list-style: none; margin: 0; padding: 0; }
+ul.dtcs li { display: flex; align-items: baseline; gap: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--field); margin-bottom: 8px; }
+ul.dtcs .code { font: 600 14px var(--mono); color: var(--amber); }
+ul.dtcs .desc { font-size: 12.5px; color: var(--text-2); }
+.empty { padding: 20px 16px; text-align: center; font-size: 12.5px; color: var(--text-3); border: 1px dashed var(--border-strong); border-radius: 6px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<nav class="toolnav" aria-label="Tools"><a href="/">Tools</a><a href="/cluster">F30 Cluster</a><a href="/obd2" class="active">OBD2</a><a href="/monitor">CAN Monitor</a></nav>
+
+<header class="bar">
+  <div class="bar-inner">
+    <div class="title">
+      <h1>OBD2 Diagnostics</h1>
+      <p id="host">ESP32-S3 · MCP2515</p>
+    </div>
+    <div class="badges">
+      <select class="bus" id="busSelect" aria-label="CAN bus" autocomplete="off"></select>
+      <span class="badge" id="pollBadge" data-s=""><i></i><span id="pollText">Waiting</span></span>
+    </div>
+  </div>
+</header>
+
+<p class="note" style="max-width:1280px;margin:14px auto 0;">The ESP32 polls stored (mode $03), pending ($07) and permanent ($0A) diagnostic trouble codes on 0x7DF every 5 s and collects every ECU's answer.</p>
+
+<main class="grid">
+  <section class="card">
+    <div class="card-head"><h2>Stored codes</h2><span class="meta" id="storedCount">--</span></div>
+    <ul class="dtcs" id="storedList"></ul>
+    <div class="empty" id="storedEmpty">No stored codes reported.</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>Pending codes</h2><span class="meta" id="pendingCount">--</span></div>
+    <ul class="dtcs" id="pendingList"></ul>
+    <div class="empty" id="pendingEmpty">No pending codes reported.</div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>Permanent codes</h2><span class="meta" id="permanentCount">--</span></div>
+    <ul class="dtcs" id="permanentList"></ul>
+    <div class="empty" id="permanentEmpty">No permanent codes reported.</div>
+  </section>
+</main>
+
+<script>
+(() => {
+'use strict';
+
+// Descriptions for common generic codes; anything else shows the raw code only.
+const DESCRIPTIONS = {
+  P0010: 'Camshaft position actuator circuit', P0087: 'Fuel rail pressure too low',
+  P0101: 'MAF sensor range/performance', P0113: 'Intake air temp sensor high input',
+  P0128: 'Coolant thermostat below regulating temperature', P0130: 'O2 sensor circuit B1S1',
+  P0133: 'O2 sensor slow response B1S1', P0171: 'System too lean B1',
+  P0172: 'System too rich B1', P0174: 'System too lean B2',
+  P0300: 'Random/multiple cylinder misfire', P0301: 'Cylinder 1 misfire',
+  P0302: 'Cylinder 2 misfire', P0303: 'Cylinder 3 misfire', P0304: 'Cylinder 4 misfire',
+  P0327: 'Knock sensor circuit low', P0401: 'EGR flow insufficient',
+  P0420: 'Catalyst efficiency below threshold B1', P0442: 'EVAP small leak',
+  P0443: 'EVAP purge control circuit', P0455: 'EVAP large leak',
+  P0500: 'Vehicle speed sensor', P0505: 'Idle control system',
+  P0562: 'System voltage low', P0563: 'System voltage high',
+  P0700: 'Transmission control system', P1391: 'Cam/crank sensor intermittent',
+};
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// Fills the bus selector from /api/obd2 and keeps the selection across refreshes.
+function renderBuses(data) {
+  const names = data.buses || [];
+  if (!names.length) return;
+  const select = $('#busSelect');
+  if (select.dataset.buses !== names.join(',')) {
+    select.dataset.buses = names.join(',');
+    select.innerHTML = names.map(n => `<option value="${esc(n)}">${esc(n)} bus</option>`).join('');
+  }
+  if (data.bus && names.includes(data.bus)) select.value = data.bus;
+}
+
+$('#busSelect').onchange = async e => {
+  const bus = e.target.value;
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 3000);
+  try {
+    const r = await fetch('/api/obd2/bus/' + encodeURIComponent(bus), { method: 'POST', cache: 'no-store', signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    setBadge('', bus + ' bus selected');
+  } catch (err) {
+    setBadge('bad', 'Switch failed');
+  } finally {
+    clearTimeout(t);
+  }
+  refresh();
+};
+
+function renderList(listId, emptyId, countId, dtcs) {
+  const list = $(listId);
+  list.innerHTML = (dtcs || []).map(dtc => {
+    const desc = DESCRIPTIONS[dtc];
+    return `<li><span class="code">${dtc}</span><span class="desc">${desc || ''}</span></li>`;
+  }).join('');
+  $(emptyId).hidden = !!(dtcs && dtcs.length);
+  $(countId).textContent = `${(dtcs || []).length} code${(dtcs || []).length === 1 ? '' : 's'}`;
+}
+
+function render(data) {
+  renderBuses(data);
+  renderList('#storedList', '#storedEmpty', '#storedCount', data.stored);
+  renderList('#pendingList', '#pendingEmpty', '#pendingCount', data.pending);
+  renderList('#permanentList', '#permanentEmpty', '#permanentCount', data.permanent);
+}
+
+function setBadge(s, text) {
+  $('#pollBadge').dataset.s = s;
+  $('#pollText').textContent = text;
+}
+
+async function refresh() {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), 3000);
+  try {
+    const r = await fetch('/api/obd2', { cache: 'no-store', signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const data = await r.json();
+    render(data);
+    const bus = data.bus ? ' on ' + data.bus + ' bus' : '';
+    setBadge(data.polling ? 'warn' : 'ok', data.polling ? 'Polling ECU' + bus : 'ECUs answered' + bus);
+  } catch (e) {
+    setBadge('bad', 'ESP32 unreachable');
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+$('#host').textContent = (location.host || 'offline preview') + ' · ESP32-S3 · MCP2515';
+refresh();
+setInterval(refresh, 3000);
+})();
+</script>
+</body>
+</html>
